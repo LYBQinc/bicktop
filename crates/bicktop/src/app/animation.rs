@@ -1,14 +1,145 @@
 use super::*;
 
 impl App {
-    pub fn begin_animation(&mut self, kind: AnimationKind, duration_ms: u32) {
-        let previous_visible = if self.animation_active()
+    pub fn set_window_presenter(&mut self, presenter: Option<Presenter>) {
+        if self.window_presenter.is_none() && presenter.is_none() {
+            // Keep the App side clean even if a presenter disappeared before
+            // its retained motion was explicitly settled.
+            let _ = self.cancel_window_compositor_motion();
+            return;
+        }
+        let _ = self.cancel_window_compositor_motion();
+        self.window_presenter = presenter;
+        self.window_presenter_revision = self.window_presenter_revision.wrapping_add(1);
+    }
+
+    pub fn replace_window_presenter(&mut self, presenter: Presenter) {
+        self.set_window_presenter(Some(presenter));
+    }
+
+    pub fn clear_window_presenter(&mut self) {
+        self.set_window_presenter(None);
+    }
+
+    #[must_use]
+    pub fn effective_presenter_revision(&self) -> u64 {
+        self.window_presenter_revision
+            .wrapping_add(self.desktop.presenter_revision())
+    }
+
+    pub fn allocate_compositor_motion_generation(&mut self) -> u64 {
+        self.compositor_motion_generation =
+            self.compositor_motion_generation.wrapping_add(1).max(1);
+        self.compositor_motion_generation
+    }
+
+    pub fn mark_compositor_motion_started(&mut self, generation: u64, now: Instant) {
+        self.compositor_motion_active_generation = Some(generation);
+        self.compositor_motion_started_at = Some(now);
+    }
+
+    fn elapsed_at(&self, now: Instant) -> u32 {
+        let running = if self.compositor_motion_active_generation.is_some() {
+            self.compositor_motion_started_at.map_or(0, |started| {
+                now.saturating_duration_since(started)
+                    .as_millis()
+                    .min(u128::from(u32::MAX)) as u32
+            })
+        } else {
+            0
+        };
+        self.animation_elapsed_ms
+            .saturating_add(running)
+            .min(self.animation_duration_ms)
+    }
+
+    #[must_use]
+    pub fn compositor_motion_active(&self) -> bool {
+        // The composition batch, not the fallback timeline, owns the end of
+        // retained motion. Natural spring animations can settle just after the
+        // nominal duration, and a late completion must not restart CPU frames.
+        self.compositor_motion_active_generation.is_some()
+    }
+
+    pub fn cancel_compositor_motion_at(&mut self, now: Instant) -> Option<u64> {
+        let Some(generation) = self.compositor_motion_active_generation else {
+            self.compositor_motion_started_at = None;
+            return None;
+        };
+        self.animation_elapsed_ms = self.elapsed_at(now);
+        self.compositor_motion_active_generation = None;
+        self.compositor_motion_started_at = None;
+        Some(generation)
+    }
+
+    /// Cancels retained window motion as one App/Presenter transaction so the
+    /// fallback timeline cannot disagree with the visual still owned by the
+    /// compositor. The elapsed animation time is banked before cancellation so
+    /// an immediate handoff to the CPU path continues from the current point.
+    pub fn cancel_window_compositor_motion_at(&mut self, now: Instant) -> Option<u64> {
+        let generation = self.cancel_compositor_motion_at(now)?;
+        if let Some(presenter) = self.window_presenter.as_ref() {
+            presenter.cancel_window_motion(generation);
+        }
+        Some(generation)
+    }
+
+    pub fn cancel_window_compositor_motion(&mut self) -> Option<u64> {
+        self.cancel_window_compositor_motion_at(Instant::now())
+    }
+
+    pub fn settle_start_animation(&mut self) {
+        self.compositor_motion_active_generation = None;
+        self.compositor_motion_started_at = None;
+        self.animation_elapsed_ms = self.animation_duration_ms;
+        if matches!(
+            self.animation_kind,
+            AnimationKind::StartOpen | AnimationKind::StartClose
+        ) {
+            self.animation_kind = AnimationKind::None;
+        }
+    }
+
+    pub fn finish_compositor_motion(&mut self, generation: u64) -> bool {
+        if generation == 0 || self.compositor_motion_active_generation != Some(generation) {
+            return false;
+        }
+        self.settle_start_animation();
+        true
+    }
+
+    #[must_use]
+    pub fn animation_active_at(&self, now: Instant) -> bool {
+        self.animation_kind != AnimationKind::None
+            && self.elapsed_at(now) < self.animation_duration_ms
+    }
+
+    #[must_use]
+    pub fn animation_active(&self) -> bool {
+        self.animation_active_at(Instant::now())
+    }
+
+    #[must_use]
+    pub fn animation_progress_at(&self, now: Instant) -> f32 {
+        if self.animation_duration_ms == 0 {
+            return 1.0;
+        }
+        (self.elapsed_at(now) as f32 / self.animation_duration_ms as f32).clamp(0.0, 1.0)
+    }
+
+    #[must_use]
+    pub fn animation_progress(&self) -> f32 {
+        self.animation_progress_at(Instant::now())
+    }
+
+    pub fn begin_animation_at(&mut self, kind: AnimationKind, duration_ms: u32, now: Instant) {
+        let previous_visible = if self.animation_active_at(now)
             && matches!(
                 (self.animation_kind, kind),
                 (AnimationKind::StartOpen, AnimationKind::StartClose)
                     | (AnimationKind::StartClose, AnimationKind::StartOpen)
             ) {
-            let progress = self.animation_progress();
+            let progress = self.animation_progress_at(now);
             Some(if self.animation_kind == AnimationKind::StartOpen {
                 progress
             } else {
@@ -17,8 +148,9 @@ impl App {
         } else {
             None
         };
+        let _ = self.cancel_window_compositor_motion_at(now);
         self.animation_kind = kind;
-        self.last_raw_clock_update = Some(Instant::now());
+        self.last_raw_clock_update = Some(now);
         let scale = self
             .settings
             .animation_time_scale(self.system_animations_enabled);
@@ -35,6 +167,10 @@ impl App {
             self.animation_elapsed_ms =
                 (start_progress.clamp(0.0, 1.0) * self.animation_duration_ms as f32).round() as u32;
         }
+    }
+
+    pub fn begin_animation(&mut self, kind: AnimationKind, duration_ms: u32) {
+        self.begin_animation_at(kind, duration_ms, Instant::now());
     }
 
     #[must_use]
@@ -111,7 +247,7 @@ impl App {
         let delta_ms = raw_delta_ms.min(250);
         let mut changed = self.advance_raw_clocks(raw_delta_ms);
 
-        if self.animation_active() {
+        if self.animation_active() && !self.compositor_motion_active() {
             let anim_step = if self.animation_elapsed_ms > 0
                 && matches!(
                     self.animation_kind,
@@ -641,7 +777,7 @@ impl App {
     /// settle transition needs a 16 ms repaint timer.
     #[must_use]
     pub fn needs_continuous_frames(&self) -> bool {
-        self.animation_active()
+        (self.animation_active() && !self.compositor_motion_active())
             || self.tile_folder_expand_elapsed_ms < self.tile_folder_expand_duration_ms
             || self.needs_icon_animation()
             || self.pressed.is_some()
@@ -770,19 +906,5 @@ impl App {
     #[must_use]
     pub fn is_group_dragging(&self) -> bool {
         self.active_group_drag.is_some()
-    }
-
-    #[must_use]
-    pub fn animation_active(&self) -> bool {
-        self.animation_kind != AnimationKind::None
-            && self.animation_elapsed_ms < self.animation_duration_ms
-    }
-
-    #[must_use]
-    pub fn animation_progress(&self) -> f32 {
-        if self.animation_duration_ms == 0 {
-            return 1.0;
-        }
-        (self.animation_elapsed_ms as f32 / self.animation_duration_ms as f32).clamp(0.0, 1.0)
     }
 }

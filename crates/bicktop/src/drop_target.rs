@@ -43,6 +43,8 @@ thread_local! {
 pub struct DropRegion {
     left_edge_px: AtomicI32,
     height_px: AtomicI32,
+    origin_x_px: AtomicI32,
+    origin_y_px: AtomicI32,
 }
 
 impl DropRegion {
@@ -51,19 +53,36 @@ impl DropRegion {
         Arc::new(Self {
             left_edge_px: AtomicI32::new(0),
             height_px: AtomicI32::new(0),
+            origin_x_px: AtomicI32::new(0),
+            origin_y_px: AtomicI32::new(0),
         })
     }
 
+    #[cfg(test)]
     pub fn update(&self, left_edge_px: i32, height_px: i32) {
+        self.update_with_origin(left_edge_px, height_px, 0, 0);
+    }
+
+    pub fn update_with_origin(
+        &self,
+        left_edge_px: i32,
+        height_px: i32,
+        origin_x_px: i32,
+        origin_y_px: i32,
+    ) {
         self.left_edge_px
             .store(left_edge_px.max(0), Ordering::Release);
         self.height_px.store(height_px.max(0), Ordering::Release);
+        self.origin_x_px.store(origin_x_px, Ordering::Release);
+        self.origin_y_px.store(origin_y_px, Ordering::Release);
     }
 
     #[must_use]
     pub fn contains_client_point(&self, x: i32, y: i32) -> bool {
         let left_edge = self.left_edge_px.load(Ordering::Acquire);
         let height = self.height_px.load(Ordering::Acquire);
+        let x = x - self.origin_x_px.load(Ordering::Acquire);
+        let y = y - self.origin_y_px.load(Ordering::Acquire);
         x >= 0 && y >= 0 && x < left_edge && y < height
     }
 }

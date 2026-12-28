@@ -5,8 +5,13 @@ use super::*;
 pub(super) fn dispatch_app_message(hwnd: HWND, app: &mut App, message: u32) -> Option<LRESULT> {
     match message {
         WM_APP_REDRAW => {
-            REDRAW_PENDING.store(false, std::sync::atomic::Ordering::Release);
-            render_animation_frame(hwnd, app);
+            REDRAW_PENDING.store(true, std::sync::atomic::Ordering::Release);
+            if !waitable_pacing_active(app) {
+                // Waitable pacing consumes the pending flag on the next
+                // display-aligned frame. Otherwise the render helper decides
+                // whether retained composition motion can defer this update.
+                render_animation_frame(hwnd, app, false);
+            }
         }
         WM_APP_START_TOGGLE => {
             if app.run_mode == bicktop_core::RunMode::Start {

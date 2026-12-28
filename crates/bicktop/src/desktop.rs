@@ -1,5 +1,5 @@
 use windows::Win32::Foundation::{
-    COLORREF, GetLastError, HWND, LPARAM, NO_ERROR, RECT, SetLastError,
+    COLORREF, GetLastError, HANDLE, HWND, LPARAM, NO_ERROR, RECT, SetLastError,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
@@ -42,12 +42,26 @@ pub struct DesktopRuntime {
     hwnd: Option<HWND>,
     host: Option<DesktopHost>,
     presenter: Option<Presenter>,
+    presenter_revision: u64,
 }
 
 impl DesktopRuntime {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn set_presenter(&mut self, presenter: Option<Presenter>) {
+        if self.presenter.is_none() && presenter.is_none() {
+            return;
+        }
+        self.presenter = presenter;
+        self.presenter_revision = self.presenter_revision.wrapping_add(1);
+    }
+
+    #[must_use]
+    pub fn presenter_revision(&self) -> u64 {
+        self.presenter_revision
     }
 
     #[must_use]
@@ -161,13 +175,13 @@ impl DesktopRuntime {
                 format!("桌面呈现器不可用：{error}")
             }
         })?;
-        self.presenter = Some(presenter);
+        self.set_presenter(Some(presenter));
 
         Ok(())
     }
 
     pub fn detach(&mut self, hwnd: HWND) {
-        self.presenter = None;
+        self.set_presenter(None);
         let had_host = self.host.take().is_some();
         self.hwnd = None;
         if !had_host {
@@ -204,7 +218,7 @@ impl DesktopRuntime {
     /// Releases references without making Win32 calls. Used from `WM_DESTROY`,
     /// after the window can no longer be reparented.
     pub fn release(&mut self) {
-        self.presenter = None;
+        self.set_presenter(None);
         self.host = None;
         self.hwnd = None;
     }
@@ -259,12 +273,12 @@ impl DesktopRuntime {
             .as_ref()
             .is_some_and(|presenter| presenter.matches_dimensions(width as u32, height as u32))
         {
-            self.presenter = None;
+            self.set_presenter(None);
         }
         Ok(())
     }
 
-    pub fn present_frame(&mut self, frame: &Frame) -> Result<(), String> {
+    pub fn present_frame(&mut self, frame: &Frame, synced: bool) -> Result<(), String> {
         let Some(hwnd) = self.hwnd else {
             return Err("桌面窗口句柄不可用".to_owned());
         };
@@ -279,46 +293,67 @@ impl DesktopRuntime {
             .as_ref()
             .is_some_and(|presenter| presenter.matches_dimensions(width, height));
         if !presenter_matches_frame {
-            self.presenter = Some(Presenter::create(hwnd, width, height)?);
+            let presenter = Presenter::create(hwnd, width, height)?;
+            self.set_presenter(Some(presenter));
         }
 
-        let result = self
-            .presenter
-            .as_ref()
-            .expect("presenter was created above")
-            .present(frame);
+        let result = present_with_sync(
+            self.presenter
+                .as_ref()
+                .expect("presenter was created above"),
+            frame,
+            synced,
+        );
         match result {
             Ok(()) => Ok(()),
             Err(PresentError::Other(error)) => {
-                self.presenter = None;
+                self.set_presenter(None);
                 Err(format!("合成呈现失败：{error}"))
             }
             Err(PresentError::DeviceLost) => {
                 // Drop every device-bound resource before rebuilding on the
                 // same HWND, then retry exactly once for this paint.
-                self.presenter = None;
-                self.presenter = Some(
-                    Presenter::create(hwnd, width, height)
-                        .map_err(|error| format!("图形设备丢失，重新创建呈现器失败：{error}"))?,
-                );
-                match self
-                    .presenter
-                    .as_ref()
-                    .expect("retry presenter was created above")
-                    .present(frame)
-                {
+                self.set_presenter(None);
+                let presenter = Presenter::create(hwnd, width, height)
+                    .map_err(|error| format!("图形设备丢失，重新创建呈现器失败：{error}"))?;
+                self.set_presenter(Some(presenter));
+                match present_with_sync(
+                    self.presenter
+                        .as_ref()
+                        .expect("retry presenter was created above"),
+                    frame,
+                    synced,
+                ) {
                     Ok(()) => Ok(()),
                     Err(PresentError::DeviceLost) => {
-                        self.presenter = None;
+                        self.set_presenter(None);
                         Err("图形设备丢失，重建后重试仍失败".to_owned())
                     }
                     Err(PresentError::Other(error)) => {
-                        self.presenter = None;
+                        self.set_presenter(None);
                         Err(format!("图形设备恢复后的呈现失败：{error}"))
                     }
                 }
             }
         }
+    }
+    #[must_use]
+    pub fn frame_latency_waitable(&self) -> Option<HANDLE> {
+        self.presenter
+            .as_ref()
+            .and_then(Presenter::frame_latency_waitable)
+    }
+}
+
+fn present_with_sync(
+    presenter: &Presenter,
+    frame: &Frame,
+    synced: bool,
+) -> Result<(), PresentError> {
+    if synced {
+        presenter.present_synced(frame)
+    } else {
+        presenter.present(frame)
     }
 }
 

@@ -1,5 +1,48 @@
 use super::*;
 
+pub(super) fn frame_size_from_client(
+    run_mode: RunMode,
+    margins: (i32, i32, i32, i32),
+    client_width: i32,
+    client_height: i32,
+) -> (i32, i32) {
+    if run_mode == RunMode::Start {
+        let (left, top, right, bottom) = margins;
+        (
+            client_width
+                .saturating_sub(left)
+                .saturating_sub(right)
+                .max(1),
+            client_height
+                .saturating_sub(top)
+                .saturating_sub(bottom)
+                .max(1),
+        )
+    } else {
+        (client_width, client_height)
+    }
+}
+
+pub(super) fn work_area_metrics_in_frame(
+    run_mode: RunMode,
+    margins: (i32, i32, i32, i32),
+    content_height: i32,
+    work_bottom: i32,
+    work_height: i32,
+) -> (i32, i32) {
+    let top_margin = if run_mode == RunMode::Start {
+        margins.1
+    } else {
+        0
+    };
+    (
+        work_bottom
+            .saturating_sub(top_margin)
+            .clamp(0, content_height.max(0)),
+        work_height,
+    )
+}
+
 impl App {
     pub fn new(
         hwnd: HWND,
@@ -103,6 +146,7 @@ impl App {
             animation_elapsed_ms: 0,
             animation_duration_ms: 0,
             timer_animation_running: false,
+            waitable_pacing_disabled: false,
             system_animations_enabled: animations_enabled,
             tile_reveal: TileRevealState::default(),
             hover_elapsed_ms: 0,
@@ -217,8 +261,13 @@ impl App {
             tile_folder_expand_elapsed_ms: 0,
             tile_folder_expand_duration_ms: 0,
             pending_high_surrogate: None,
-            motion_surface_clean: false,
+            compositor_motion_generation: 0,
+            compositor_motion_active_generation: None,
+            compositor_motion_started_at: None,
+            start_frame_margins_px: (0, 0, 0, 0),
             window_presenter: None,
+            window_presenter_revision: 0,
+            presenter_revision_seen: 0,
         };
         app.refresh_visible_folder_snapshots();
         app
@@ -237,11 +286,24 @@ impl App {
         if unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rect) }
             .is_ok()
         {
-            self.width = rect.right - rect.left;
-            self.height = rect.bottom - rect.top;
+            let client_width = rect.right - rect.left;
+            let client_height = rect.bottom - rect.top;
+            (self.width, self.height) = frame_size_from_client(
+                self.run_mode,
+                self.start_frame_margins_px,
+                client_width,
+                client_height,
+            );
         }
-        (self.work_area_bottom, self.work_area_height) =
+        let (work_bottom, work_height) =
             work_area_metrics_in_client(hwnd).unwrap_or((self.height, self.height));
+        (self.work_area_bottom, self.work_area_height) = work_area_metrics_in_frame(
+            self.run_mode,
+            self.start_frame_margins_px,
+            self.height,
+            work_bottom,
+            work_height,
+        );
         let _ = self.refresh_background(true);
         let _ = self.poll_folder_results();
         self.reset_canvas_motion_state(true, true);
@@ -266,11 +328,24 @@ impl App {
         if unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(self.hwnd, &mut rect) }
             .is_ok()
         {
-            self.width = rect.right - rect.left;
-            self.height = rect.bottom - rect.top;
+            let client_width = rect.right - rect.left;
+            let client_height = rect.bottom - rect.top;
+            (self.width, self.height) = frame_size_from_client(
+                self.run_mode,
+                self.start_frame_margins_px,
+                client_width,
+                client_height,
+            );
         }
-        (self.work_area_bottom, self.work_area_height) =
+        let (work_bottom, work_height) =
             work_area_metrics_in_client(self.hwnd).unwrap_or((self.height, self.height));
+        (self.work_area_bottom, self.work_area_height) = work_area_metrics_in_frame(
+            self.run_mode,
+            self.start_frame_margins_px,
+            self.height,
+            work_bottom,
+            work_height,
+        );
         let _ = self.refresh_background(false);
         self.reset_canvas_motion_state(true, false);
         self.refresh_visible_folder_snapshots();
@@ -278,7 +353,16 @@ impl App {
     }
 
     pub(super) fn sync_drop_region(&self) {
-        self.drop_region
-            .update(self.width.max(0), self.height.max(0));
+        let (origin_x, origin_y) = if self.run_mode == bicktop_core::RunMode::Start {
+            (self.start_frame_margins_px.0, self.start_frame_margins_px.1)
+        } else {
+            (0, 0)
+        };
+        self.drop_region.update_with_origin(
+            self.width.max(0),
+            self.height.max(0),
+            origin_x,
+            origin_y,
+        );
     }
 }

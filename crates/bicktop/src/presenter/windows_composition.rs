@@ -1,26 +1,35 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
 
-use windows::Foundation::Numerics::{Vector2, Vector3};
-use windows::Foundation::PropertyValue;
+use bicktop_core::StartAnimation;
+use windows::Foundation::Numerics::{Matrix3x2, Vector2, Vector3};
+use windows::Foundation::{PropertyValue, Size, TypedEventHandler};
+use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::Graphics::Effects::{IGraphicsEffect, IGraphicsEffectSource};
 use windows::System::DispatcherQueueController;
+use windows::UI::Color;
 use windows::UI::Composition::{
-    CompositionBackdropBrush, CompositionBrush, CompositionEffectSourceParameter, Compositor,
-    ContainerVisual, Desktop::DesktopWindowTarget, SpriteVisual,
+    AnimationStopBehavior, CompositionBackdropBrush, CompositionBatchCompletedEventArgs,
+    CompositionBatchTypes, CompositionBrush, CompositionDrawingSurface,
+    CompositionEffectSourceParameter, CompositionGraphicsDevice, CompositionScopedBatch,
+    CompositionSurfaceBrush, Compositor, ContainerVisual, Desktop::DesktopWindowTarget, DropShadow,
+    SpriteVisual,
 };
-use windows::Win32::Foundation::{E_INVALIDARG, HWND};
-use windows::Win32::Graphics::Direct2D::Common::D2D1_BORDER_MODE_HARD;
+use windows::Win32::Foundation::{E_INVALIDARG, HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_BORDER_MODE_HARD, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     CLSID_D2D1DisplacementMap, CLSID_D2D1GaussianBlur, D2D1_CHANNEL_SELECTOR_G,
-    D2D1_CHANNEL_SELECTOR_R, D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED,
+    D2D1_CHANNEL_SELECTOR_R, D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED, D2D1_ROUNDED_RECT,
+    ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::IDXGISwapChain1;
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::System::WinRT::Composition::{ICompositorDesktopInterop, ICompositorInterop};
+use windows::Win32::System::WinRT::Composition::{
+    ICompositionDrawingSurfaceInterop, ICompositorDesktopInterop, ICompositorInterop,
+};
 use windows::Win32::System::WinRT::Graphics::Direct2D::{
     GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT, IGraphicsEffectD2D1Interop,
     IGraphicsEffectD2D1Interop_Impl,
@@ -28,6 +37,7 @@ use windows::Win32::System::WinRT::Graphics::Direct2D::{
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
 };
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{GUID, HSTRING, IUnknown, Interface, Result, implement, s, w};
 
 struct EffectSourcePointer(*mut std::ffi::c_void);
@@ -260,6 +270,21 @@ impl IGraphicsEffectD2D1Interop_Impl for LiquidDisplacementEffect_Impl {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowSpec {
+    pub blur_radius_px: f32,
+    pub corner_radius_px: f32,
+    pub opacity: f32,
+    pub offset_y: f32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WindowMotionStart {
+    Animated,
+    Settled,
+    Unsupported,
+}
+
 pub(super) struct WindowsCompositionSurface {
     _dispatcher: DispatcherQueueController,
     compositor: Compositor,
@@ -267,17 +292,28 @@ pub(super) struct WindowsCompositionSurface {
     d3d_context: ID3D11DeviceContext,
     _target: DesktopWindowTarget,
     root: ContainerVisual,
-    backdrop: SpriteVisual,
+    backdrop: Option<SpriteVisual>,
+    content: SpriteVisual,
+    shadow_visual: SpriteVisual,
+    drop_shadow: DropShadow,
+    graphics_device: CompositionGraphicsDevice,
+    shadow_mask_surface: RefCell<Option<CompositionDrawingSurface>>,
+    shadow_mask_brush: RefCell<Option<CompositionSurfaceBrush>>,
     lens: RefCell<Option<super::liquid_lens::LensDisplacementSurface>>,
     pub(super) swap_chain: IDXGISwapChain1,
     hwnd: HWND,
     downlevel_acrylic: bool,
     width: u32,
     height: u32,
+    content_offset: Cell<(i32, i32)>,
+    shadow_spec: Cell<Option<ShadowSpec>>,
     blur_sigma: Cell<f32>,
     refraction_strength: Cell<f32>,
     corner_radius_px: Cell<f32>,
-    last_motion: Cell<(f32, f32, f32)>,
+    last_motion: Cell<Option<(f32, f32, f32)>>,
+    active_motion_target: Cell<Option<(f32, f32, f32)>>,
+    active_batch: RefCell<Option<CompositionScopedBatch>>,
+    active_motion_generation: Cell<u64>,
 }
 
 impl WindowsCompositionSurface {
@@ -289,15 +325,13 @@ impl WindowsCompositionSurface {
         swap_chain: IDXGISwapChain1,
         width: u32,
         height: u32,
-        sigma: f32,
-        refraction: f32,
-        corner_radius_px: f32,
+        material: Option<(f32, f32, f32)>,
+        content_offset: (i32, i32),
+        shadow: Option<ShadowSpec>,
     ) -> Result<Self> {
         let dispatcher = current_thread_dispatcher()?;
         let force_downlevel = std::env::var_os("BICKTOP_FORCE_DOWNLEVEL_BACKDROP").is_some();
-        let host_backdrop_enabled = if force_downlevel {
-            false
-        } else {
+        let host_backdrop_enabled = if material.is_some() && !force_downlevel {
             let enable_host_backdrop = windows::core::BOOL(1);
             unsafe {
                 DwmSetWindowAttribute(
@@ -308,17 +342,23 @@ impl WindowsCompositionSurface {
                 )
             }
             .is_ok()
+        } else {
+            false
         };
-        if !host_backdrop_enabled {
+        let downlevel_acrylic = material.is_some() && !host_backdrop_enabled;
+        if downlevel_acrylic {
             enable_downlevel_acrylic_backdrop(hwnd);
         }
         let compositor = Compositor::new()?;
         let desktop: ICompositorDesktopInterop = compositor.cast()?;
         let target = unsafe { desktop.CreateDesktopWindowTarget(hwnd, false) }?;
         let interop: ICompositorInterop = compositor.cast()?;
-        let surface = unsafe { interop.CreateCompositionSurfaceForSwapChain(&swap_chain) }?;
-        let content_brush = compositor.CreateSurfaceBrushWithSurface(&surface)?;
+        let source_surface = unsafe { interop.CreateCompositionSurfaceForSwapChain(&swap_chain) }?;
+        let content_brush = compositor.CreateSurfaceBrushWithSurface(&source_surface)?;
+        let graphics_device = unsafe { interop.CreateGraphicsDevice(d3d_device) }?;
 
+        let (sigma, refraction, material_radius) = material
+            .unwrap_or_else(|| (0.0, 0.0, shadow.map_or(0.0, |spec| spec.corner_radius_px)));
         let lens = if refraction > 0.001 {
             super::liquid_lens::LensDisplacementSurface::create(
                 &compositor,
@@ -326,29 +366,70 @@ impl WindowsCompositionSurface {
                 d3d_context,
                 width,
                 height,
-                corner_radius_px,
+                material_radius,
             )
             .ok()
         } else {
             None
         };
+        let panel_size = Vector2 {
+            x: width as f32,
+            y: height as f32,
+        };
+        let panel_offset = Vector3 {
+            x: content_offset.0 as f32,
+            y: content_offset.1 as f32,
+            z: 0.0,
+        };
         let root = compositor.CreateContainerVisual()?;
         root.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
-        let backdrop = compositor.CreateSpriteVisual()?;
-        backdrop.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
-        let disp_brush = lens.as_ref().map(|l| &l.brush);
-        backdrop.SetBrush(&backdrop_material_brush(
-            &compositor,
-            sigma,
-            refraction,
-            disp_brush,
-        )?)?;
+
+        let backdrop = if material.is_some() {
+            let backdrop = compositor.CreateSpriteVisual()?;
+            backdrop.SetSize(panel_size)?;
+            backdrop.SetOffset(panel_offset)?;
+            let disp_brush = lens.as_ref().map(|l| &l.brush);
+            backdrop.SetBrush(&backdrop_material_brush(
+                &compositor,
+                sigma,
+                refraction,
+                disp_brush,
+            )?)?;
+            Some(backdrop)
+        } else {
+            None
+        };
         let content = compositor.CreateSpriteVisual()?;
-        content.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
+        content.SetSize(panel_size)?;
+        content.SetOffset(panel_offset)?;
         content.SetBrush(&content_brush)?;
 
+        let shadow_visual = compositor.CreateSpriteVisual()?;
+        shadow_visual.SetSize(panel_size)?;
+        shadow_visual.SetOffset(panel_offset)?;
+        let transparent = compositor.CreateColorBrush()?;
+        transparent.SetColor(Color {
+            A: 0,
+            R: 0,
+            G: 0,
+            B: 0,
+        })?;
+        shadow_visual.SetBrush(&transparent)?;
+        let drop_shadow = compositor.CreateDropShadow()?;
+        drop_shadow.SetColor(Color {
+            A: 255,
+            R: 0,
+            G: 0,
+            B: 0,
+        })?;
+        shadow_visual.SetShadow(&drop_shadow)?;
+        shadow_visual.SetOpacity(0.0)?;
+
         let children = root.Children()?;
-        children.InsertAtBottom(&backdrop)?;
+        children.InsertAtBottom(&shadow_visual)?;
+        if let Some(backdrop) = &backdrop {
+            children.InsertAbove(backdrop, &shadow_visual)?;
+        }
         children.InsertAtTop(&content)?;
         target.SetRoot(&root)?;
 
@@ -360,18 +441,31 @@ impl WindowsCompositionSurface {
             _target: target,
             root,
             backdrop,
+            content,
+            shadow_visual,
+            drop_shadow,
+            graphics_device,
+            shadow_mask_surface: RefCell::new(None),
+            shadow_mask_brush: RefCell::new(None),
             lens: RefCell::new(lens),
             swap_chain,
             hwnd,
-            downlevel_acrylic: !host_backdrop_enabled,
+            downlevel_acrylic,
             width,
             height,
+            content_offset: Cell::new((i32::MIN, i32::MIN)),
+            shadow_spec: Cell::new(None),
             blur_sigma: Cell::new(sigma),
             refraction_strength: Cell::new(refraction),
             corner_radius_px: Cell::new(-1.0),
-            last_motion: Cell::new((0.0, 1.0, 1.0)),
+            last_motion: Cell::new(Some((0.0, 1.0, 1.0))),
+            active_motion_target: Cell::new(None),
+            active_batch: RefCell::new(None),
+            active_motion_generation: Cell::new(0),
         };
-        surface.set_corner_radius(corner_radius_px);
+        surface.set_content_offset(content_offset.0, content_offset.1);
+        surface.set_corner_radius(material_radius);
+        surface.configure_shadow(shadow);
         Ok(surface)
     }
 
@@ -415,17 +509,163 @@ impl WindowsCompositionSurface {
         let disp_brush = guard.as_ref().map(|l| &l.brush);
         match backdrop_material_brush(&self.compositor, sigma, refraction, disp_brush) {
             Ok(brush) => {
-                if self.backdrop.SetBrush(&brush).is_err() {
-                    crate::logging::event("backdrop.blur.update.failed", &[]);
-                } else {
+                let updated = self
+                    .backdrop
+                    .as_ref()
+                    .is_some_and(|backdrop| backdrop.SetBrush(&brush).is_ok());
+                if updated {
                     self.blur_sigma.set(sigma);
                     self.refraction_strength.set(refraction);
+                } else {
+                    crate::logging::event("backdrop.blur.update.failed", &[]);
                 }
             }
             Err(_) => {
                 crate::logging::event("backdrop.blur.effect.failed", &[]);
             }
         }
+    }
+
+    pub(super) fn set_content_offset(&self, x: i32, y: i32) {
+        if self.content_offset.get() == (x, y) {
+            return;
+        }
+        self.content_offset.set((x, y));
+        let offset = Vector3 {
+            x: x as f32,
+            y: y as f32,
+            z: 0.0,
+        };
+        let _ = self.content.SetOffset(offset);
+        let _ = self.shadow_visual.SetOffset(offset);
+        if let Some(backdrop) = &self.backdrop {
+            let _ = backdrop.SetOffset(offset);
+        }
+        self.update_center_point();
+    }
+
+    fn update_center_point(&self) {
+        let (offset_x, offset_y) = self.content_offset.get();
+        let _ = self.root.SetCenterPoint(Vector3 {
+            x: offset_x as f32 + self.width as f32 * 0.5,
+            y: offset_y as f32 + self.height as f32 * 0.5,
+            z: 0.0,
+        });
+    }
+
+    pub(super) fn set_shadow(&self, shadow: Option<ShadowSpec>) {
+        self.configure_shadow(shadow);
+    }
+
+    fn configure_shadow(&self, spec: Option<ShadowSpec>) {
+        let Some(spec) = spec else {
+            self.shadow_spec.set(None);
+            let _ = self.shadow_visual.SetOpacity(0.0);
+            return;
+        };
+        let has_mask = self.shadow_mask_brush.borrow().is_some();
+        if has_mask && self.shadow_spec.get() == Some(spec) {
+            return;
+        }
+        let corner_changed = self.shadow_spec.get().is_none_or(|previous| {
+            (previous.corner_radius_px - spec.corner_radius_px).abs() > 0.25
+        });
+        if (corner_changed || !has_mask)
+            && let Err(error) = self.rebuild_shadow_mask(spec.corner_radius_px)
+        {
+            crate::logging::event("shadow.composition.mask.failed", &[]);
+            let _ = error;
+            self.shadow_spec.set(None);
+            let _ = self.shadow_visual.SetOpacity(0.0);
+            return;
+        }
+        let brush = self.shadow_mask_brush.borrow();
+        let Some(brush) = brush.as_ref() else {
+            self.shadow_spec.set(None);
+            let _ = self.shadow_visual.SetOpacity(0.0);
+            return;
+        };
+        let Ok(mask): Result<CompositionBrush> = brush.cast() else {
+            self.shadow_spec.set(None);
+            let _ = self.shadow_visual.SetOpacity(0.0);
+            return;
+        };
+        let _ = self.drop_shadow.SetMask(&mask);
+        let _ = self.drop_shadow.SetBlurRadius(spec.blur_radius_px.max(0.0));
+        let _ = self.drop_shadow.SetOffset(Vector3 {
+            x: 0.0,
+            y: spec.offset_y,
+            z: 0.0,
+        });
+        let _ = self.drop_shadow.SetOpacity(spec.opacity.clamp(0.0, 1.0));
+        let _ = self.shadow_visual.SetOpacity(1.0);
+        self.shadow_spec.set(Some(spec));
+    }
+
+    pub(super) fn uses_composition_shadow(&self) -> bool {
+        self.shadow_spec.get().is_some() && self.shadow_mask_brush.borrow().is_some()
+    }
+
+    fn rebuild_shadow_mask(&self, corner_radius_px: f32) -> Result<()> {
+        let surface = self.graphics_device.CreateDrawingSurface(
+            Size {
+                Width: self.width as f32,
+                Height: self.height as f32,
+            },
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            DirectXAlphaMode::Premultiplied,
+        )?;
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        let mut update_offset = POINT::default();
+        let context: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &mut update_offset) }?;
+        let draw_result = (|| -> Result<()> {
+            let transform = Matrix3x2::translation(update_offset.x as f32, update_offset.y as f32);
+            // SAFETY: The drawing context belongs to the live composition drawing
+            // surface and is only used between BeginDraw and EndDraw.
+            unsafe {
+                context.SetTransform(&transform);
+                context.BeginDraw();
+                context.Clear(Some(&D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.0,
+                }));
+                let brush = context.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 1.0,
+                    },
+                    None,
+                )?;
+                let radius = corner_radius_px
+                    .max(0.0)
+                    .min(self.width.min(self.height) as f32 * 0.5);
+                let rounded = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: self.width as f32,
+                        bottom: self.height as f32,
+                    },
+                    radiusX: radius,
+                    radiusY: radius,
+                };
+                context.FillRoundedRectangle(&rounded, &brush);
+                context.EndDraw(None, None)?;
+            }
+            Ok(())
+        })();
+        // SAFETY: Matches BeginDraw above. EndDraw is called even if drawing failed.
+        let surface_result = unsafe { interop.EndDraw() };
+        draw_result?;
+        surface_result?;
+        let brush = self.compositor.CreateSurfaceBrushWithSurface(&surface)?;
+        *self.shadow_mask_surface.borrow_mut() = Some(surface);
+        *self.shadow_mask_brush.borrow_mut() = Some(brush);
+        Ok(())
     }
 
     fn set_corner_radius(&self, corner_radius_px: f32) {
@@ -436,7 +676,9 @@ impl WindowsCompositionSurface {
             return;
         }
         let applied = if clamped <= 0.5 {
-            self.backdrop.SetClip(None).is_ok()
+            self.backdrop
+                .as_ref()
+                .is_none_or(|backdrop| backdrop.SetClip(None).is_ok())
         } else {
             self.compositor
                 .CreateRoundedRectangleGeometry()
@@ -450,12 +692,19 @@ impl WindowsCompositionSurface {
                         y: clamped,
                     })?;
                     let clip = self.compositor.CreateGeometricClipWithGeometry(&geometry)?;
-                    self.backdrop.SetClip(&clip)
+                    if let Some(backdrop) = &self.backdrop {
+                        backdrop.SetClip(&clip)
+                    } else {
+                        Ok(())
+                    }
                 })
                 .is_ok()
         };
         if applied {
-            if self.downlevel_acrylic {
+            if self.downlevel_acrylic
+                && self.content_offset.get() == (0, 0)
+                && self.shadow_spec.get().is_none()
+            {
                 apply_downlevel_corner_region(self.hwnd, self.width, self.height, clamped);
             }
             self.corner_radius_px.set(clamped);
@@ -465,6 +714,15 @@ impl WindowsCompositionSurface {
     pub(super) fn resize(&mut self, width: u32, height: u32) {
         self.width = width.max(1);
         self.height = height.max(1);
+        let panel_size = Vector2 {
+            x: self.width as f32,
+            y: self.height as f32,
+        };
+        let _ = self.content.SetSize(panel_size);
+        let _ = self.shadow_visual.SetSize(panel_size);
+        if let Some(backdrop) = &self.backdrop {
+            let _ = backdrop.SetSize(panel_size);
+        }
         let radius = self.corner_radius_px.get().max(0.0);
         self.corner_radius_px.set(-1.0);
         self.set_corner_radius(radius);
@@ -486,16 +744,92 @@ impl WindowsCompositionSurface {
                 self.blur_sigma.get(),
                 refraction,
                 guard.as_ref().map(|l| &l.brush),
-            ) {
-                let _ = self.backdrop.SetBrush(&brush);
+            ) && let Some(backdrop) = &self.backdrop
+            {
+                let _ = backdrop.SetBrush(&brush);
             }
         }
-        let (offset_y, scale, opacity) = self.last_motion.get();
-        let _ = self.root.SetCenterPoint(Vector3 {
-            x: self.width as f32 * 0.5,
-            y: self.height as f32 * 0.5,
-            z: 0.0,
-        });
+        let shadow = self.shadow_spec.get();
+        if shadow.is_some() {
+            *self.shadow_mask_surface.borrow_mut() = None;
+            *self.shadow_mask_brush.borrow_mut() = None;
+            self.shadow_spec.set(None);
+            self.configure_shadow(shadow);
+        }
+        self.update_center_point();
+        if !self.motion_animation_active()
+            && let Some((offset_y, scale, opacity)) = self.last_motion.get()
+        {
+            let _ = self.write_motion(offset_y, scale, opacity);
+        }
+    }
+
+    pub(super) fn motion_animation_active(&self) -> bool {
+        self.active_motion_generation.get() != 0
+    }
+
+    pub(super) fn finish_motion(&self, generation: u64) {
+        if generation == 0 || self.active_motion_generation.get() != generation {
+            return;
+        }
+        self.stop_motion_animations();
+        if let Some((offset_y, scale, opacity)) = self.active_motion_target.get() {
+            self.last_motion
+                .set(Some(self.write_motion(offset_y, scale, opacity)));
+        } else {
+            self.last_motion.set(None);
+        }
+        self.clear_motion_state();
+    }
+
+    pub(super) fn cancel_active_motion(&self) {
+        let generation = self.active_motion_generation.get();
+        if generation != 0 {
+            self.cancel_motion(generation);
+        }
+    }
+
+    pub(super) fn cancel_motion(&self, generation: u64) {
+        if generation == 0 || self.active_motion_generation.get() != generation {
+            return;
+        }
+        self.stop_motion_animations();
+        let fallback = self.last_motion.get().unwrap_or((0.0, 1.0, 1.0));
+        let live = self.live_motion_or(fallback);
+        self.last_motion
+            .set(Some(self.write_motion(live.0, live.1, live.2)));
+        self.clear_motion_state();
+    }
+
+    pub(super) fn set_motion(&self, offset_y: f32, scale: f32, opacity: f32) {
+        if self.motion_animation_active() {
+            return;
+        }
+        self.apply_motion_base(offset_y, scale, opacity);
+    }
+
+    fn stop_motion_animations(&self) {
+        for property in ["Offset", "Scale", "Opacity"] {
+            let _ = self.root.StopAnimation(&HSTRING::from(property));
+        }
+    }
+
+    fn clear_motion_state(&self) {
+        self.active_motion_generation.set(0);
+        self.active_motion_target.set(None);
+        self.active_batch.borrow_mut().take();
+    }
+
+    fn live_motion_or(&self, fallback: (f32, f32, f32)) -> (f32, f32, f32) {
+        let offset_y = self.root.Offset().map_or(fallback.0, |offset| offset.y);
+        let scale = self.root.Scale().map_or(fallback.1, |scale| scale.x);
+        let opacity = self.root.Opacity().unwrap_or(fallback.2).clamp(0.0, 1.0);
+        (offset_y, scale, opacity)
+    }
+
+    fn write_motion(&self, offset_y: f32, scale: f32, opacity: f32) -> (f32, f32, f32) {
+        let opacity = opacity.clamp(0.0, 1.0);
+        self.update_center_point();
         let _ = self.root.SetOffset(Vector3 {
             x: 0.0,
             y: offset_y,
@@ -507,35 +841,282 @@ impl WindowsCompositionSurface {
             z: 1.0,
         });
         let _ = self.root.SetOpacity(opacity);
-        self.last_motion.set((offset_y, scale, opacity));
+        (offset_y, scale, opacity)
     }
 
-    pub(super) fn set_motion(&self, offset_y: f32, scale: f32, opacity: f32) {
+    fn apply_motion_base(&self, offset_y: f32, scale: f32, opacity: f32) {
         let opacity = opacity.clamp(0.0, 1.0);
-        let (prev_y, prev_scale, prev_opacity) = self.last_motion.get();
-        if (prev_y - offset_y).abs() <= 0.05
+        if let Some((prev_y, prev_scale, prev_opacity)) = self.last_motion.get()
+            && (prev_y - offset_y).abs() <= 0.05
             && (prev_scale - scale).abs() <= 0.0005
             && (prev_opacity - opacity).abs() <= 0.002
         {
             return;
         }
-        let _ = self.root.SetCenterPoint(Vector3 {
-            x: self.width as f32 * 0.5,
-            y: self.height as f32 * 0.5,
-            z: 0.0,
+        let applied = self.write_motion(offset_y, scale, opacity);
+        self.last_motion.set(Some(applied));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn animate_motion(
+        &self,
+        from: (f32, f32, f32),
+        to: (f32, f32, f32),
+        duration_ms: u32,
+        animation_scale: f32,
+        style: StartAnimation,
+        opening: bool,
+        generation: u64,
+        completion_message: u32,
+    ) -> WindowMotionStart {
+        match self.try_animate_motion(
+            from,
+            to,
+            duration_ms,
+            animation_scale,
+            style,
+            opening,
+            generation,
+            completion_message,
+        ) {
+            Ok(start) => start,
+            Err(error) => {
+                crate::logging::event("motion.composition.start.failed", &[("code", 1)]);
+                let _ = error;
+                self.stop_motion_animations();
+                let fallback = self.last_motion.get().unwrap_or(from);
+                let live = self.live_motion_or(fallback);
+                self.last_motion
+                    .set(Some(self.write_motion(live.0, live.1, live.2)));
+                self.clear_motion_state();
+                WindowMotionStart::Unsupported
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_animate_motion(
+        &self,
+        from: (f32, f32, f32),
+        to: (f32, f32, f32),
+        duration_ms: u32,
+        animation_scale: f32,
+        style: StartAnimation,
+        opening: bool,
+        generation: u64,
+        completion_message: u32,
+    ) -> Result<WindowMotionStart> {
+        // Stop with LeaveCurrentValue first so the compositor snapshots the
+        // in-flight frame into each property's base value. Reading afterwards
+        // makes a rapid reverse start from the exact frame currently on screen
+        // instead of the previous logical endpoint or an already-reset value.
+        self.stop_motion_animations();
+        let live = self.live_motion_or(from);
+        self.clear_motion_state();
+        self.last_motion
+            .set(Some(self.write_motion(live.0, live.1, live.2)));
+        if generation == 0 {
+            return Ok(WindowMotionStart::Unsupported);
+        }
+        if duration_ms == 0 || matches!(style, StartAnimation::None) {
+            self.last_motion
+                .set(Some(self.write_motion(to.0, to.1, to.2)));
+            return Ok(WindowMotionStart::Settled);
+        }
+
+        let batch = self
+            .compositor
+            .CreateScopedBatch(CompositionBatchTypes::Animation)?;
+        if matches!(style, StartAnimation::Spring)
+            && opening
+            && animation_scale.is_finite()
+            && animation_scale > 0.0
+        {
+            self.start_spring_animations(live, to, duration_ms, animation_scale)?;
+        } else {
+            self.start_keyframe_animations(live, to, duration_ms, opening)?;
+        }
+
+        let hwnd_raw = self.hwnd.0 as usize;
+        let handler = TypedEventHandler::<
+            windows::core::IInspectable,
+            CompositionBatchCompletedEventArgs,
+        >::new(move |_, _| {
+            let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+            // SAFETY: Posting to an HWND is thread-safe; if the window has
+            // already been destroyed PostMessageW simply reports failure.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(hwnd),
+                    completion_message,
+                    WPARAM(generation as usize),
+                    LPARAM(0),
+                )
+            };
+            Ok(())
         });
-        let _ = self.root.SetOffset(Vector3 {
-            x: 0.0,
-            y: offset_y,
-            z: 0.0,
-        });
-        let _ = self.root.SetScale(Vector3 {
-            x: scale,
-            y: scale,
-            z: 1.0,
-        });
-        let _ = self.root.SetOpacity(opacity);
-        self.last_motion.set((offset_y, scale, opacity));
+        batch.Completed(&handler)?;
+        // Publish the batch and generation before closing it. Completion is
+        // delivered asynchronously through the window message queue, and this
+        // ordering also guarantees the outer error path can unwind every
+        // already-started property animation if Close fails.
+        *self.active_batch.borrow_mut() = Some(batch);
+        self.active_motion_target
+            .set(Some((to.0, to.1, to.2.clamp(0.0, 1.0))));
+        self.active_motion_generation.set(generation);
+        self.active_batch
+            .borrow()
+            .as_ref()
+            .expect("composition batch was stored above")
+            .Close()?;
+        Ok(WindowMotionStart::Animated)
+    }
+
+    fn start_keyframe_animations(
+        &self,
+        from: (f32, f32, f32),
+        to: (f32, f32, f32),
+        duration_ms: u32,
+        opening: bool,
+    ) -> Result<()> {
+        let (p1, p2) = if opening {
+            (Vector2 { x: 0.16, y: 1.0 }, Vector2 { x: 0.3, y: 1.0 })
+        } else {
+            (Vector2 { x: 0.7, y: 0.0 }, Vector2 { x: 0.84, y: 0.0 })
+        };
+        let easing = self.compositor.CreateCubicBezierEasingFunction(p1, p2)?;
+        let duration = time_span_ms(duration_ms);
+
+        let offset = self.compositor.CreateVector3KeyFrameAnimation()?;
+        offset.SetStopBehavior(AnimationStopBehavior::LeaveCurrentValue)?;
+        offset.SetDuration(duration)?;
+        offset.InsertKeyFrameWithEasingFunction(
+            0.0,
+            Vector3 {
+                x: 0.0,
+                y: from.0,
+                z: 0.0,
+            },
+            &easing,
+        )?;
+        offset.InsertKeyFrameWithEasingFunction(
+            1.0,
+            Vector3 {
+                x: 0.0,
+                y: to.0,
+                z: 0.0,
+            },
+            &easing,
+        )?;
+        self.root
+            .StartAnimation(&HSTRING::from("Offset"), &offset)?;
+
+        let scale = self.compositor.CreateVector3KeyFrameAnimation()?;
+        scale.SetStopBehavior(AnimationStopBehavior::LeaveCurrentValue)?;
+        scale.SetDuration(duration)?;
+        scale.InsertKeyFrameWithEasingFunction(
+            0.0,
+            Vector3 {
+                x: from.1,
+                y: from.1,
+                z: 1.0,
+            },
+            &easing,
+        )?;
+        scale.InsertKeyFrameWithEasingFunction(
+            1.0,
+            Vector3 {
+                x: to.1,
+                y: to.1,
+                z: 1.0,
+            },
+            &easing,
+        )?;
+        self.root.StartAnimation(&HSTRING::from("Scale"), &scale)?;
+
+        self.start_opacity_animation(from.2, to.2, duration, &easing)
+    }
+
+    fn start_spring_animations(
+        &self,
+        from: (f32, f32, f32),
+        to: (f32, f32, f32),
+        duration_ms: u32,
+        animation_scale: f32,
+    ) -> Result<()> {
+        // App animation scale shortens the fallback duration by dividing it,
+        // so the natural-motion period must scale the same way. Keep a floor so
+        // unusually large user scales never produce a zero-length period.
+        let period_ms = (147.0 / animation_scale).round().max(1.0) as u32;
+        self.start_spring_vector(
+            "Offset",
+            Vector3 {
+                x: 0.0,
+                y: to.0,
+                z: 0.0,
+            },
+            period_ms,
+        )?;
+        self.start_spring_vector(
+            "Scale",
+            Vector3 {
+                x: to.1,
+                y: to.1,
+                z: 1.0,
+            },
+            period_ms,
+        )?;
+        let easing = self.compositor.CreateCubicBezierEasingFunction(
+            Vector2 { x: 0.16, y: 1.0 },
+            Vector2 { x: 0.3, y: 1.0 },
+        )?;
+        self.start_opacity_animation(from.2, to.2, time_span_ms(duration_ms), &easing)
+    }
+
+    fn start_spring_vector(
+        &self,
+        property: &str,
+        final_value: Vector3,
+        period_ms: u32,
+    ) -> Result<()> {
+        let spring = self.compositor.CreateSpringVector3Animation()?;
+        // Matches the renderer's damped-spring fallback closely enough that a
+        // reverse gesture can hand off from the current visual value cleanly.
+        spring.SetStopBehavior(AnimationStopBehavior::LeaveCurrentValue)?;
+        spring.SetDampingRatio(0.585)?;
+        spring.SetPeriod(time_span_ms(period_ms))?;
+        let final_value: windows::Foundation::IReference<Vector3> = final_value.into();
+        spring.SetFinalValue(&final_value)?;
+        self.root.StartAnimation(&HSTRING::from(property), &spring)
+    }
+
+    fn start_opacity_animation(
+        &self,
+        from: f32,
+        to: f32,
+        duration: windows::Foundation::TimeSpan,
+        easing: &windows::UI::Composition::CubicBezierEasingFunction,
+    ) -> Result<()> {
+        let opacity = self.compositor.CreateScalarKeyFrameAnimation()?;
+        opacity.SetStopBehavior(AnimationStopBehavior::LeaveCurrentValue)?;
+        opacity.SetDuration(duration)?;
+        opacity.InsertKeyFrameWithEasingFunction(0.0, from.clamp(0.0, 1.0), easing)?;
+        opacity.InsertKeyFrameWithEasingFunction(1.0, to.clamp(0.0, 1.0), easing)?;
+        self.root
+            .StartAnimation(&HSTRING::from("Opacity"), &opacity)
+    }
+}
+
+impl Drop for WindowsCompositionSurface {
+    fn drop(&mut self) {
+        self.stop_motion_animations();
+        self.clear_motion_state();
+    }
+}
+
+fn time_span_ms(milliseconds: u32) -> windows::Foundation::TimeSpan {
+    windows::Foundation::TimeSpan {
+        duration: i64::from(milliseconds) * 10_000,
     }
 }
 

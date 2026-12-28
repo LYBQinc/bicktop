@@ -110,6 +110,7 @@ fn test_app_with_paths(board: TileBoard, settings_path: PathBuf, tiles_path: Pat
         animation_elapsed_ms: 0,
         animation_duration_ms: 0,
         timer_animation_running: false,
+        waitable_pacing_disabled: false,
         system_animations_enabled: true,
         tile_reveal: TileRevealState::default(),
         hover_elapsed_ms: 0,
@@ -224,8 +225,13 @@ fn test_app_with_paths(board: TileBoard, settings_path: PathBuf, tiles_path: Pat
         tile_folder_expand_elapsed_ms: 0,
         tile_folder_expand_duration_ms: 0,
         pending_high_surrogate: None,
-        motion_surface_clean: false,
+        compositor_motion_generation: 0,
+        compositor_motion_active_generation: None,
+        compositor_motion_started_at: None,
+        start_frame_margins_px: (0, 0, 0, 0),
         window_presenter: None,
+        window_presenter_revision: 0,
+        presenter_revision_seen: 0,
     }
 }
 

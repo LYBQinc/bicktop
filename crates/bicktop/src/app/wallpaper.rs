@@ -373,7 +373,16 @@ impl App {
     pub fn refresh_wallpaper(&mut self, force_source: bool) -> bool {
         let geometry = self.geometry();
         let duration = self.scaled_animation_duration(300);
-        let origin = client_origin_on_screen(self.hwnd).unwrap_or((0, 0));
+        let origin = client_origin_on_screen(self.hwnd).map_or((0, 0), |(x, y)| {
+            if self.run_mode == bicktop_core::RunMode::Start {
+                (
+                    x + self.start_frame_margins_px.0,
+                    y + self.start_frame_margins_px.1,
+                )
+            } else {
+                (x, y)
+            }
+        });
         let viewport = WallpaperViewport::new(
             self.width.max(1) as u32,
             self.height.max(1) as u32,

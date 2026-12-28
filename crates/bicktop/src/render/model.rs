@@ -32,6 +32,7 @@ impl Frame {
             height,
             pixels,
             backdrop_motion: BackdropMotion::IDENTITY,
+            motion_baked_into_pixels: false,
         })
     }
 
@@ -110,6 +111,7 @@ impl Frame {
                         height: model.height,
                         pixels,
                         backdrop_motion,
+                        motion_baked_into_pixels: !model.gpu_window_motion,
                     })
                 }
                 (Ok(()), Err(error)) => Err(error),
@@ -150,6 +152,7 @@ impl Frame {
             height,
             pixels,
             backdrop_motion: BackdropMotion::IDENTITY,
+            motion_baked_into_pixels: false,
         })
     }
 
@@ -171,12 +174,27 @@ impl Frame {
     pub(crate) const fn backdrop_motion(&self) -> BackdropMotion {
         self.backdrop_motion
     }
+
+    #[must_use]
+    pub fn motion_baked_into_pixels(&self) -> bool {
+        self.motion_baked_into_pixels
+    }
 }
 
 pub(crate) fn current_window_motion(app: &App) -> BackdropMotion {
     compute_window_motion(
         app.animation_kind,
         app.animation_progress(),
+        app.settings.start_animation,
+        app.settings.run_mode,
+        app.height.max(1) as u32,
+    )
+}
+
+pub(crate) fn target_window_motion(app: &App) -> BackdropMotion {
+    compute_window_motion(
+        app.animation_kind,
+        1.0,
         app.settings.start_animation,
         app.settings.run_mode,
         app.height.max(1) as u32,

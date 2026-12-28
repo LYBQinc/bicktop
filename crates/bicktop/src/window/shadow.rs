@@ -138,6 +138,7 @@ pub(super) fn sync_shadow(
     level: WindowShadowLevel,
     fullscreen: bool,
     corner_radius_dip: f32,
+    insets: (i32, i32, i32, i32),
 ) {
     if !visible || fullscreen || level == WindowShadowLevel::None || owner.0.is_null() {
         hide_shadow();
@@ -145,6 +146,14 @@ pub(super) fn sync_shadow(
     }
     let mut rect = RECT::default();
     if unsafe { GetWindowRect(owner, &mut rect) }.is_err() {
+        hide_shadow();
+        return;
+    }
+    rect.left += insets.0;
+    rect.top += insets.1;
+    rect.right -= insets.2;
+    rect.bottom -= insets.3;
+    if rect.right <= rect.left || rect.bottom <= rect.top {
         hide_shadow();
         return;
     }

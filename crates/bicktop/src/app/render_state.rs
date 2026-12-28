@@ -285,7 +285,7 @@ impl App {
         matches!(
             self.animation_kind,
             AnimationKind::StartOpen | AnimationKind::StartClose
-        ) && self.animation_active()
+        ) && (self.animation_active() || self.compositor_motion_active())
             && self.tile_folder_expand_elapsed_ms >= self.tile_folder_expand_duration_ms
             && !self.needs_icon_animation()
             && self.pressed.is_none()

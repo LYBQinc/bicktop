@@ -87,7 +87,7 @@ mod tile_folder_drawer;
 
 pub(crate) use cache::shutdown_render_cache;
 pub(crate) use color::*;
-pub(crate) use model::{current_window_motion, frame_trace_enabled};
+pub(crate) use model::{current_window_motion, frame_trace_enabled, target_window_motion};
 
 const BG_LEFT_TOP: D2D1_COLOR_F = color(15, 21, 29);
 const BG_LEFT_BOTTOM: D2D1_COLOR_F = color(8, 12, 18);
@@ -174,6 +174,7 @@ pub struct Frame {
     height: u32,
     pixels: Vec<u8>,
     backdrop_motion: BackdropMotion,
+    motion_baked_into_pixels: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

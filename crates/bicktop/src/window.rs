@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bicktop_core::{Settings, SettingsStore, SpatialDirection, TileSize};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient, UpdateWindow,
 };
@@ -23,17 +25,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetCursorPos,
     GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HTCLIENT, HTRIGHT, HTTOP,
-    HTTOPRIGHT, KillTimer, MA_NOACTIVATE, MINMAXINFO, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_COPYDATA, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-    WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE,
-    WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    HTTOPRIGHT, HTTRANSPARENT, IsWindowVisible, KillTimer, MA_NOACTIVATE, MINMAXINFO, MSG,
+    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW,
+    PostQuitMessage, QS_ALLINPUT, RegisterClassExW, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COPYDATA, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 use windows::core::{Error, PCWSTR, w};
 
@@ -45,7 +49,7 @@ use crate::drop_target::{RegisteredDropTarget, WM_APP_DROPPED_PATHS, take_droppe
 use crate::folders::WM_APP_FOLDERS;
 use crate::gfx::OleGuard;
 use crate::gfx::icons::WM_APP_ICONS;
-use crate::presenter::{PresentError, Presenter};
+use crate::presenter::{PresentError, Presenter, WindowMotionStart};
 use crate::render;
 
 pub const WM_APP_TOGGLE_MODE: u32 = WM_APP + 1;
@@ -59,13 +63,14 @@ pub const WM_APP_SYNC_USER_START_MENU: u32 = WM_APP + 11;
 pub const WM_APP_OPEN_ONBOARDING: u32 = WM_APP + 12;
 pub const WM_APP_OPEN_SEARCH: u32 = WM_APP + 13;
 pub const WM_APP_SEARCH_INDEX_READY: u32 = WM_APP + 14;
+pub(crate) const WM_APP_COMPOSITION_DONE: u32 = WM_APP + 15;
 const TIMER_MAINTAIN_DESKTOP: usize = 1;
 const TIMER_ANIMATION: usize = 2;
 const TIMER_SETTINGS: usize = 3;
 const TIMER_TILES: usize = 4;
 const TIMER_SPARSE: usize = 5;
 const TIMER_SETTINGS_WATCH: usize = 6;
-const ANIMATION_FRAME_MS: u32 = 8;
+const ANIMATION_FRAME_MS: u32 = 16;
 const MIN_TIMER_INTERVAL_MS: u32 = 1;
 const MAX_TIMER_INTERVAL_MS: u32 = 60_000;
 const SPARSE_RESCHEDULE_SLACK: Duration = Duration::from_millis(2);
@@ -161,13 +166,19 @@ unsafe extern "system" fn window_proc(
         }
         WM_SIZE => {
             app.refresh_metrics();
-            if app.run_mode == bicktop_core::RunMode::Start {
+            if app.run_mode == bicktop_core::RunMode::Start
+                && !app
+                    .window_presenter
+                    .as_ref()
+                    .is_some_and(Presenter::uses_composition_shadow)
+            {
                 shadow::sync_shadow(
                     hwnd,
                     crate::start_mode::is_visible() && !crate::start_mode::is_exit_pending(),
                     app.settings.window_shadow,
                     app.settings.start_fullscreen,
                     app.settings.panel_radius_dip,
+                    app.start_frame_margins_px,
                 );
             }
             sync_animation_timers(hwnd, app);
@@ -201,6 +212,10 @@ unsafe extern "system" fn window_proc(
             }
             if app.bottom_mode {
                 maintain_embedded_mode(hwnd, app);
+            } else if app.run_mode == bicktop_core::RunMode::Start {
+                let visible =
+                    crate::start_mode::is_visible() && !crate::start_mode::is_exit_pending();
+                let _ = apply_start_window(hwnd, app, visible);
             }
             app.refresh_metrics();
             tray::refresh_tray_icon(hwnd);
@@ -211,6 +226,10 @@ unsafe extern "system" fn window_proc(
         WM_DISPLAYCHANGE => {
             if app.bottom_mode {
                 maintain_embedded_mode(hwnd, app);
+            } else if app.run_mode == bicktop_core::RunMode::Start {
+                let visible =
+                    crate::start_mode::is_visible() && !crate::start_mode::is_exit_pending();
+                let _ = apply_start_window(hwnd, app, visible);
             }
             app.refresh_metrics();
             sync_animation_timers(hwnd, app);
@@ -242,8 +261,13 @@ unsafe extern "system" fn window_proc(
                     } else {
                         (MIN_WINDOW_WIDTH as f32, MIN_WINDOW_HEIGHT as f32)
                     };
-                info.ptMinTrackSize.x = (minimum_width * scale).round() as i32;
-                info.ptMinTrackSize.y = (minimum_height * scale).round() as i32;
+                let (left, top, right, bottom) = if app.run_mode == bicktop_core::RunMode::Start {
+                    app.start_frame_margins_px
+                } else {
+                    (0, 0, 0, 0)
+                };
+                info.ptMinTrackSize.x = (minimum_width * scale).round() as i32 + left + right;
+                info.ptMinTrackSize.y = (minimum_height * scale).round() as i32 + top + bottom;
                 return LRESULT(0);
             }
             // SAFETY: Forwarding an unhandled message to the default procedure is valid.
@@ -281,8 +305,32 @@ unsafe extern "system" fn window_proc(
             let _ = app.advance_animation_at(Instant::now());
             consume_start_hide_request(hwnd, app);
             finish_start_exit_if_ready(hwnd, app);
-            REDRAW_PENDING.store(false, std::sync::atomic::Ordering::Release);
-            render_animation_frame(hwnd, app);
+            render_animation_frame(hwnd, app, false);
+            LRESULT(0)
+        }
+        WM_APP_COMPOSITION_DONE => {
+            let generation = wparam.0 as u64;
+            if app.finish_compositor_motion(generation) {
+                if let Some(presenter) = app.window_presenter.as_ref() {
+                    presenter.finish_window_motion(generation);
+                }
+                consume_start_hide_request(hwnd, app);
+                finish_start_exit_if_ready(hwnd, app);
+                // Content updates that arrived while the retained visual owned
+                // the motion stay pending until the batch settles. Flush one
+                // final frame after completion unless the popup is now hidden.
+                if REDRAW_PENDING.load(std::sync::atomic::Ordering::Acquire) {
+                    // SAFETY: hwnd is the live application window owned by this UI thread.
+                    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+                    if visible {
+                        render_animation_frame(hwnd, app, false);
+                    } else {
+                        REDRAW_PENDING.store(false, std::sync::atomic::Ordering::Release);
+                    }
+                }
+                sync_animation_timers(hwnd, app);
+                update_diagnostic_title(hwnd, app);
+            }
             LRESULT(0)
         }
         WM_APP_REDRAW
@@ -334,7 +382,7 @@ unsafe extern "system" fn window_proc(
         WM_NCHITTEST
             if app.run_mode == bicktop_core::RunMode::Start && !app.settings.start_fullscreen =>
         {
-            start_popup_hit_test(hwnd, lparam)
+            start_popup_hit_test(hwnd, app, lparam)
         }
         WM_TIMER if wparam.0 == TIMER_TILES => {
             app.persist_tiles();
@@ -343,7 +391,7 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            let (x, y) = unpack_xy(lparam);
+            let (x, y) = message_client_xy(app, lparam);
             app.pointer_x = x;
             app.pointer_y = y;
             if app.on_pointer_move(x, y) {
@@ -353,7 +401,7 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
-            let (x, y) = unpack_xy(lparam);
+            let (x, y) = message_client_xy(app, lparam);
             app.pointer_x = x;
             app.pointer_y = y;
             app.keyboard_focus_visible = false;
@@ -382,7 +430,7 @@ unsafe extern "system" fn window_proc(
                 // second press of an eager double-click cannot reach a tile.
                 return LRESULT(0);
             }
-            let (x, y) = unpack_xy(lparam);
+            let (x, y) = message_client_xy(app, lparam);
             app.pointer_x = x;
             app.pointer_y = y;
             let changed = app.on_lbutton_up(x, y);
@@ -400,7 +448,7 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MBUTTONDOWN => {
-            let (x, y) = unpack_xy(lparam);
+            let (x, y) = message_client_xy(app, lparam);
             if app.on_mbutton_down(x, y, modifier_down(VK_CONTROL), modifier_down(VK_SHIFT)) {
                 sync_animation_timers(hwnd, app);
                 invalidate(hwnd);
@@ -413,7 +461,7 @@ unsafe extern "system" fn window_proc(
                 invalidate(hwnd);
                 return LRESULT(0);
             }
-            let (x, y) = unpack_xy(lparam);
+            let (x, y) = message_client_xy(app, lparam);
             app.pointer_x = x;
             app.pointer_y = y;
             app.on_double_click(x, y, modifier_down(VK_CONTROL));
@@ -436,6 +484,7 @@ unsafe extern "system" fn window_proc(
             };
             // SAFETY: `point` is a valid in/out POINT for the client conversion.
             if unsafe { ScreenToClient(hwnd, &mut point) }.as_bool() {
+                window_client_point_to_frame(app, &mut point);
                 app.pointer_x = point.x;
                 app.pointer_y = point.y;
                 if app.on_wheel(point.x, point.y, delta) {
@@ -453,6 +502,7 @@ unsafe extern "system" fn window_proc(
                 if unsafe { GetCursorPos(&mut point) }.is_ok() {
                     // SAFETY: hwnd and point are live on this UI thread.
                     if unsafe { ScreenToClient(hwnd, &mut point) }.as_bool() {
+                        window_client_point_to_frame(app, &mut point);
                         app.pointer_x = point.x;
                         app.pointer_y = point.y;
                     }
@@ -508,7 +558,7 @@ unsafe extern "system" fn window_proc(
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         WM_RBUTTONUP => {
-            let (client_x, client_y) = unpack_xy(lparam);
+            let (client_x, client_y) = message_client_xy(app, lparam);
             app.pointer_x = client_x;
             app.pointer_y = client_y;
             if !app.handle_sys_search_rbutton_up(client_x, client_y) {
@@ -526,13 +576,25 @@ unsafe extern "system" fn window_proc(
                 sync_animation_timers(hwnd, app);
                 invalidate(hwnd);
             }
-            let anchor = app.geometry().nav_search_input_row();
+            let mut anchor = app.geometry().nav_search_input_row();
+            if app.run_mode == bicktop_core::RunMode::Start {
+                anchor.left += app.start_frame_margins_px.0;
+                anchor.right += app.start_frame_margins_px.0;
+                anchor.top += app.start_frame_margins_px.1;
+                anchor.bottom += app.start_frame_margins_px.1;
+            }
             ime::sync_ime_anchor(hwnd, anchor);
             LRESULT(0)
         }
         WM_IME_COMPOSITION => {
             let flags = lparam.0 as u32;
-            let anchor = app.geometry().nav_search_input_row();
+            let mut anchor = app.geometry().nav_search_input_row();
+            if app.run_mode == bicktop_core::RunMode::Start {
+                anchor.left += app.start_frame_margins_px.0;
+                anchor.right += app.start_frame_margins_px.0;
+                anchor.top += app.start_frame_margins_px.1;
+                anchor.bottom += app.start_frame_margins_px.1;
+            }
             ime::sync_ime_anchor(hwnd, anchor);
             if (flags & ime::FLAG_COMPSTR) != 0 {
                 app.ime_composition =

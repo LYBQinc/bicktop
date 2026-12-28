@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::bootstrap::{frame_size_from_client, work_area_metrics_in_frame};
 
 #[test]
 fn popup_hit_helpers_use_half_open_rectangles_and_skip_separator_rows() {
@@ -691,33 +692,188 @@ fn submenu_survives_diagonal_travel_and_closes_after_system_delay() {
 #[test]
 fn start_animation_resets_the_clock_and_reverses_without_jumping() {
     let mut app = test_app_with_board(TileBoard::default());
-    app.begin_animation(AnimationKind::StartOpen, 200);
-    let opened_at = app.last_raw_clock_update.expect("animation clock is reset");
-    assert!(app.advance_animation_at(opened_at + std::time::Duration::from_millis(16)));
+    let t0 = Instant::now();
+    app.begin_animation_at(AnimationKind::StartOpen, 200, t0);
+    assert_eq!(app.last_raw_clock_update, Some(t0));
+    let first_tick = t0 + std::time::Duration::from_millis(16);
+    assert!(app.advance_animation_at(first_tick));
     assert_eq!(app.animation_elapsed_ms, 16);
 
-    app.begin_animation(AnimationKind::StartOpen, 200);
-    let opened_at = app.last_raw_clock_update.expect("reopened clock");
-    app.advance_animation_at(opened_at + std::time::Duration::from_millis(100));
-    let visible_before_close = app.animation_progress();
-    assert!((visible_before_close - 0.5).abs() < 0.03);
+    // Re-beginning in the same direction is a fresh open animation rather
+    // than a continuation of the previous elapsed clock.
+    let reopened = first_tick + std::time::Duration::from_millis(24);
+    app.begin_animation_at(AnimationKind::StartOpen, 200, reopened);
+    assert_eq!(app.animation_elapsed_ms, 0);
+    let close_started = reopened + std::time::Duration::from_millis(100);
+    app.advance_animation_at(close_started);
+    let visible_before_close = app.animation_progress_at(close_started);
+    assert!((visible_before_close - 0.5).abs() < 0.001);
 
-    app.begin_animation(AnimationKind::StartClose, 150);
-    let visible_after_close = 1.0 - app.animation_progress();
-    assert!((visible_after_close - visible_before_close).abs() < 0.03);
-    let close_started = app.last_raw_clock_update.expect("close clock");
-    app.advance_animation_at(close_started + std::time::Duration::from_millis(30));
-    let visible_mid_close = 1.0 - app.animation_progress();
+    app.begin_animation_at(AnimationKind::StartClose, 150, close_started);
+    let visible_after_close = 1.0 - app.animation_progress_at(close_started);
+    assert!((visible_after_close - visible_before_close).abs() < 0.001);
+    let close_mid = close_started + std::time::Duration::from_millis(30);
+    app.advance_animation_at(close_mid);
+    let visible_mid_close = 1.0 - app.animation_progress_at(close_mid);
     assert!(visible_mid_close < visible_after_close);
     assert!(visible_mid_close > 0.0);
 
-    app.begin_animation(AnimationKind::StartOpen, 200);
-    let visible_after_reverse = app.animation_progress();
-    assert!((visible_after_reverse - visible_mid_close).abs() < 0.03);
-    let reopened = app.last_raw_clock_update.expect("reverse clock");
-    app.advance_animation_at(reopened + std::time::Duration::from_millis(20));
-    assert!(app.animation_progress() > visible_after_reverse);
-    assert!(app.animation_progress() < 1.0);
+    app.begin_animation_at(AnimationKind::StartOpen, 200, close_mid);
+    let visible_after_reverse = app.animation_progress_at(close_mid);
+    assert!((visible_after_reverse - visible_mid_close).abs() < 0.01);
+    let reverse_tick = close_mid + std::time::Duration::from_millis(20);
+    app.advance_animation_at(reverse_tick);
+    assert!(app.animation_progress_at(reverse_tick) > visible_after_reverse);
+    assert!(app.animation_progress_at(reverse_tick) < 1.0);
+}
+
+#[test]
+fn compositor_motion_generations_are_nonzero_and_strictly_increment() {
+    let mut app = test_app_with_board(TileBoard::default());
+    let first = app.allocate_compositor_motion_generation();
+    let second = app.allocate_compositor_motion_generation();
+    assert_ne!(first, 0);
+    assert_eq!(second, first + 1);
+}
+
+#[test]
+fn compositor_motion_activity_is_owned_by_batch_completion() {
+    let mut app = test_app_with_board(TileBoard::default());
+    let t0 = Instant::now();
+    app.begin_animation_at(AnimationKind::StartOpen, 240, t0);
+    let generation = app.allocate_compositor_motion_generation();
+    app.mark_compositor_motion_started(generation, t0);
+    assert!(app.compositor_motion_active());
+    // Natural springs can outlive the nominal duration. The App must keep the
+    // retained visual in charge until the composition batch reports completion.
+    assert!(!app.animation_active_at(t0 + std::time::Duration::from_millis(500)));
+    assert!(app.compositor_motion_active());
+    assert!(app.is_pure_window_motion());
+    assert!(app.finish_compositor_motion(generation));
+    assert!(!app.compositor_motion_active());
+}
+
+#[test]
+fn clearing_the_presenter_settles_retained_motion_state() {
+    let mut app = test_app_with_board(TileBoard::default());
+    let t0 = Instant::now();
+    app.begin_animation_at(AnimationKind::StartOpen, 240, t0);
+    let generation = app.allocate_compositor_motion_generation();
+    app.mark_compositor_motion_started(generation, t0);
+    app.clear_window_presenter();
+    assert!(!app.compositor_motion_active());
+    assert_eq!(app.compositor_motion_active_generation, None);
+    assert_eq!(app.compositor_motion_started_at, None);
+}
+
+#[test]
+fn compositor_motion_ignores_stale_completion_and_settles_current_generation() {
+    let mut app = test_app_with_board(TileBoard::default());
+    let t0 = Instant::now();
+    app.begin_animation_at(AnimationKind::StartOpen, 240, t0);
+    let current = app.allocate_compositor_motion_generation();
+    let stale = app.allocate_compositor_motion_generation();
+    app.mark_compositor_motion_started(current, t0);
+    assert!(!app.finish_compositor_motion(stale));
+    assert_eq!(app.compositor_motion_active_generation, Some(current));
+    assert!(app.finish_compositor_motion(current));
+    assert_eq!(app.compositor_motion_active_generation, None);
+    assert_eq!(app.compositor_motion_started_at, None);
+    assert_eq!(app.animation_kind, AnimationKind::None);
+    assert_eq!(app.animation_elapsed_ms, app.animation_duration_ms);
+}
+
+#[test]
+fn compositor_motion_reverse_handoff_preserves_the_visible_value() {
+    let mut app = test_app_with_board(TileBoard::default());
+    let t0 = Instant::now();
+    app.begin_animation_at(AnimationKind::StartOpen, 400, t0);
+    let advanced = t0 + std::time::Duration::from_millis(100);
+    app.advance_animation_at(advanced);
+    let generation = app.allocate_compositor_motion_generation();
+    app.mark_compositor_motion_started(generation, advanced);
+
+    let reverse_at = advanced + std::time::Duration::from_millis(50);
+    let visible_before = app.animation_progress_at(reverse_at);
+    assert!((visible_before - 0.375).abs() < 0.001);
+    app.begin_animation_at(AnimationKind::StartClose, 300, reverse_at);
+    let visible_after = 1.0 - app.animation_progress_at(reverse_at);
+    assert_eq!(app.compositor_motion_active_generation, None);
+    assert_eq!(app.compositor_motion_started_at, None);
+    assert!((visible_after - visible_before).abs() < 0.01);
+}
+
+#[test]
+fn canceling_compositor_motion_banks_elapsed_time_before_handoff() {
+    let mut app = test_app_with_board(TileBoard::default());
+    let t0 = Instant::now();
+    app.begin_animation_at(AnimationKind::StartOpen, 400, t0);
+    let generation = app.allocate_compositor_motion_generation();
+    app.mark_compositor_motion_started(generation, t0);
+    let canceled_at = t0 + std::time::Duration::from_millis(125);
+    assert_eq!(
+        app.cancel_compositor_motion_at(canceled_at),
+        Some(generation)
+    );
+    assert_eq!(app.animation_elapsed_ms, 125);
+    assert_eq!(app.compositor_motion_active_generation, None);
+    assert_eq!(app.compositor_motion_started_at, None);
+}
+
+#[test]
+fn compositor_motion_suppresses_continuous_cpu_frames() {
+    let mut app = test_app_with_board(TileBoard::default());
+    app.begin_animation_at(AnimationKind::StartOpen, 10_000, Instant::now());
+    let generation = app.allocate_compositor_motion_generation();
+    app.mark_compositor_motion_started(generation, Instant::now());
+    assert!(!app.needs_continuous_frames());
+}
+
+#[test]
+fn settling_start_animation_clears_composition_state_and_animation_kind() {
+    let mut app = test_app_with_board(TileBoard::default());
+    app.begin_animation_at(AnimationKind::StartClose, 190, Instant::now());
+    let generation = app.allocate_compositor_motion_generation();
+    app.mark_compositor_motion_started(generation, Instant::now());
+    app.settle_start_animation();
+    assert_eq!(app.compositor_motion_active_generation, None);
+    assert_eq!(app.compositor_motion_started_at, None);
+    assert_eq!(app.animation_kind, AnimationKind::None);
+    assert_eq!(app.animation_elapsed_ms, app.animation_duration_ms);
+}
+
+#[test]
+fn start_frame_layout_removes_motion_margins_from_client_size() {
+    let margins = (12, 34, 56, 78);
+    assert_eq!(
+        frame_size_from_client(bicktop_core::RunMode::Start, margins, 800, 600),
+        (732, 488)
+    );
+    assert_eq!(
+        frame_size_from_client(bicktop_core::RunMode::Start, margins, 10, 10),
+        (1, 1)
+    );
+    assert_eq!(
+        frame_size_from_client(bicktop_core::RunMode::Desktop, margins, 800, 600),
+        (800, 600)
+    );
+}
+
+#[test]
+fn start_work_area_metrics_remove_only_the_top_frame_margin() {
+    let margins = (12, 34, 56, 78);
+    assert_eq!(
+        work_area_metrics_in_frame(bicktop_core::RunMode::Start, margins, 700, 680, 620,),
+        (646, 620)
+    );
+    assert_eq!(
+        work_area_metrics_in_frame(bicktop_core::RunMode::Start, margins, 700, 10, 620,),
+        (0, 620)
+    );
+    assert_eq!(
+        work_area_metrics_in_frame(bicktop_core::RunMode::Desktop, margins, 700, 680, 620,),
+        (680, 620)
+    );
 }
 
 #[test]

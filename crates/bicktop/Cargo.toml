@@ -10,6 +10,7 @@ serde.workspace = true
 serde_json.workspace = true
 windows = { workspace = true, features = [
     "Foundation_Numerics",
+    "Graphics_DirectX",
     "Graphics_Effects",
     "System",
     "UI_Composition",

@@ -146,10 +146,14 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
+        // Size the transparent popup (panel plus shadow/motion margins) before
+        // the warm-up render so the cached Direct2D and Composition resources
+        // match the geometry the first show will use.
+        apply_start_window(hwnd, &mut initial, false)?;
+        initial.refresh_metrics();
         let _ = initial.refresh_background(true);
         let _ = render::Frame::render(&initial);
         crate::start_mode::activate(hwnd, &initial.settings)?;
-        apply_start_window(hwnd, &initial.settings, false)?;
     } else if requested_embedded {
         if let Err(error) = initial.desktop.attach(hwnd) {
             eprintln!("嵌入桌面失败：{error}");
@@ -174,17 +178,135 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let _ = SetTimer(Some(hwnd), TIMER_MAINTAIN_DESKTOP, 4000, None);
         let _ = SetTimer(Some(hwnd), TIMER_SETTINGS_WATCH, 250, None);
     }
+    // UpdateWindow performs the first paint, which is where the presenter (and
+    // its frame-latency waitable) is created. Reconcile the animation clock
+    // once more so waitable pacing takes over immediately instead of waiting
+    // for the next timer tick.
+    sync_animation_timers(hwnd, &mut initial);
 
     let mut message = MSG::default();
     update_diagnostic_title(hwnd, &initial);
-    // SAFETY: The standard Win32 message loop; GetMessageW returns 0 on quit
-    // and -1 on error, both of which end the loop.
-    while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
-        // SAFETY: `message` was populated by GetMessageW.
-        unsafe {
-            let _ = TranslateMessage(&message);
-            DispatchMessageW(&message);
+    // Win32 message pump upgraded with DXGI frame-latency pacing. While a
+    // continuous animation is running on a swap chain that exposes a frame
+    // latency waitable, the UI thread blocks on that waitable (plus queued
+    // input) instead of a WM_TIMER, so every frame is rendered and presented
+    // in step with the display refresh. Without pacing this reduces to the
+    // classic GetMessageW loop.
+    const MAX_MESSAGES_PER_PUMP: usize = 64;
+    const FRAME_WAIT_TIMEOUT_MS: u32 = 250;
+    let mut waitable_timeout_logged = false;
+    'message_loop: loop {
+        // Drain a bounded batch of messages first so bursts of input/paint
+        // traffic coalesce into at most one frame without starving pacing.
+        let mut quit = false;
+        for _ in 0..MAX_MESSAGES_PER_PUMP {
+            // SAFETY: `message` is a valid out pointer owned by this thread.
+            let available = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool();
+            if !available {
+                break;
+            }
+            if message.message == WM_QUIT {
+                quit = true;
+                break;
+            }
+            // SAFETY: `message` was populated by PeekMessageW.
+            unsafe {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
+        if quit {
+            break 'message_loop;
+        }
+
+        // Presenter replacement invalidates any latched pacing disable. This
+        // lets a rebuilt/resized swap chain recover waitable pacing without
+        // requiring a restart, while a failed waitable stays disabled until
+        // the next presenter revision actually changes.
+        let (disabled, seen) = recover_waitable_pacing_on_revision_change(
+            initial.waitable_pacing_disabled,
+            initial.presenter_revision_seen,
+            initial.effective_presenter_revision(),
+        );
+        if initial.presenter_revision_seen != seen {
+            waitable_timeout_logged = false;
+        }
+        initial.waitable_pacing_disabled = disabled;
+        initial.presenter_revision_seen = seen;
+
+        if !waitable_pacing_active(&initial) {
+            waitable_timeout_logged = false;
+            // A redraw may have been deferred while pacing was active and then
+            // become unpaced (the animation ended or the waitable disappeared).
+            // Flush it now so a no-redirection window never keeps a stale
+            // surface; otherwise block for the next queued message.
+            if REDRAW_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                render_animation_frame(hwnd, &mut initial, false);
+                if !REDRAW_PENDING.load(std::sync::atomic::Ordering::Acquire) {
+                    continue;
+                }
+                // The helper deferred a retained composition animation or
+                // failed to present. Wait for its completion/message instead of
+                // spinning on the still-pending redraw.
+            }
+            // SAFETY: Standard blocking wait for this UI thread's messages.
+            let result = unsafe { GetMessageW(&mut message, None, 0, 0) };
+            if result.0 <= 0 {
+                break;
+            }
+            if message.message == WM_QUIT {
+                break;
+            }
+            // SAFETY: `message` was populated by GetMessageW.
+            unsafe {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            continue;
+        }
+
+        let Some(waitable) = current_frame_latency_waitable(&initial) else {
+            // The waitable disappeared between checks; re-evaluate pacing.
+            continue;
+        };
+        // Bound the wait so the UI loop remains responsive to maintenance
+        // messages even when the swap chain's waitable is temporarily quiet.
+        // A timeout is not a driver failure and must not disable pacing: the
+        // object commonly stays quiet while the window is occluded/minimized
+        // and resumes on its own when the compositor needs a new frame.
+        // SAFETY: `waitable` is owned by the live presenter on this UI thread
+        // and remains valid until we mutate the presenter between waits.
+        let wait = unsafe {
+            MsgWaitForMultipleObjectsEx(
+                Some(&[waitable]),
+                FRAME_WAIT_TIMEOUT_MS,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            )
+        };
+        if wait == WAIT_OBJECT_0 {
+            // The waitable is auto-reset and only signals when the swap chain
+            // can accept another frame, so render and Present(1, 0) right here.
+            waitable_timeout_logged = false;
+            let _ = render_waitable_frame(hwnd, &mut initial);
+            continue;
+        }
+        if wait == WAIT_TIMEOUT {
+            if !waitable_timeout_logged {
+                crate::logging::event("animation.waitable.timeout", &[]);
+                waitable_timeout_logged = true;
+            }
+            continue;
+        }
+        if wait == WAIT_FAILED {
+            waitable_timeout_logged = false;
+            crate::logging::event("animation.waitable.failed", &[]);
+            initial.waitable_pacing_disabled = true;
+            REDRAW_PENDING.store(true, std::sync::atomic::Ordering::Release);
+            sync_animation_timers(hwnd, &mut initial);
+            continue;
+        }
+        // WAIT_OBJECT_0 + 1 means queued input arrived; loop to dispatch it.
     }
 
     // Restore app state one last time while `initial` is still alive; the

@@ -508,6 +508,7 @@ pub struct App {
     pub animation_elapsed_ms: u32,
     pub animation_duration_ms: u32,
     pub timer_animation_running: bool,
+    pub waitable_pacing_disabled: bool,
     pub system_animations_enabled: bool,
     pub tile_reveal: TileRevealState,
     pub hover_elapsed_ms: u32,
@@ -616,8 +617,13 @@ pub struct App {
     pub tile_folder_expand_elapsed_ms: u32,
     pub tile_folder_expand_duration_ms: u32,
     pending_high_surrogate: Option<u16>,
-    pub(crate) motion_surface_clean: bool,
+    pub(crate) compositor_motion_generation: u64,
+    pub(crate) compositor_motion_active_generation: Option<u64>,
+    pub(crate) compositor_motion_started_at: Option<Instant>,
+    pub(crate) start_frame_margins_px: (i32, i32, i32, i32),
     pub window_presenter: Option<Presenter>,
+    pub window_presenter_revision: u64,
+    pub presenter_revision_seen: u64,
 }
 
 #[must_use]

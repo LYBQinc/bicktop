@@ -47,6 +47,26 @@ pub(super) fn should_reschedule_sparse(current: Option<Instant>, candidate: Inst
     })
 }
 
+pub(super) fn waitable_pacing_allowed(
+    disabled: bool,
+    needs_continuous_frames: bool,
+    has_waitable: bool,
+) -> bool {
+    !disabled && needs_continuous_frames && has_waitable
+}
+
+pub(super) fn recover_waitable_pacing_on_revision_change(
+    disabled: bool,
+    seen_revision: u64,
+    current_revision: u64,
+) -> (bool, u64) {
+    if seen_revision == current_revision {
+        (disabled, seen_revision)
+    } else {
+        (false, current_revision)
+    }
+}
+
 pub(super) fn update_diagnostic_title(hwnd: HWND, app: &App) {
     if !e2e_observe_enabled() {
         return;

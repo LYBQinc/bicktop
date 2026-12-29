@@ -1,5 +1,7 @@
 use super::*;
 
+pub(crate) const START_HIDE_GRACE_MS: u32 = 160;
+
 impl App {
     pub fn set_window_presenter(&mut self, presenter: Option<Presenter>) {
         if self.window_presenter.is_none() && presenter.is_none() {
@@ -98,6 +100,33 @@ impl App {
         ) {
             self.animation_kind = AnimationKind::None;
         }
+    }
+
+    pub fn arm_start_hide_deadline(&mut self, now: Instant) {
+        let total_ms = self
+            .animation_duration_ms
+            .saturating_add(START_HIDE_GRACE_MS);
+        self.start_hide_deadline_at =
+            Some(now + std::time::Duration::from_millis(u64::from(total_ms)));
+    }
+
+    pub fn clear_start_hide_deadline(&mut self) {
+        self.start_hide_deadline_at = None;
+    }
+
+    #[must_use]
+    pub fn start_hide_deadline_expired_at(&self, now: Instant) -> bool {
+        self.start_hide_deadline_at
+            .is_some_and(|deadline| now >= deadline)
+    }
+
+    fn start_hide_deadline_wake_ms(&self, now: Instant) -> Option<u32> {
+        let deadline = self.start_hide_deadline_at?;
+        let remaining = deadline.saturating_duration_since(now);
+        if remaining.is_zero() {
+            return Some(0);
+        }
+        Some(remaining.as_millis().min(u128::from(u32::MAX)).max(1) as u32)
     }
 
     pub fn finish_compositor_motion(&mut self, generation: u64) -> bool {
@@ -839,7 +868,11 @@ impl App {
         if self.needs_continuous_frames() {
             return None;
         }
-        let mut wake = None;
+        let now = Instant::now();
+        let mut wake = self.start_hide_deadline_wake_ms(now);
+        if wake == Some(0) {
+            return Some(0);
+        }
         let scale = self.animation_scale();
         if scale > 0.0 && !self.live_tile_phases.is_empty() {
             let phases: Vec<Option<u32>> = self.live_tile_phases.values().copied().collect();

@@ -264,6 +264,7 @@ impl App {
             compositor_motion_generation: 0,
             compositor_motion_active_generation: None,
             compositor_motion_started_at: None,
+            start_hide_deadline_at: None,
             start_frame_margins_px: (0, 0, 0, 0),
             window_presenter: None,
             window_presenter_revision: 0,

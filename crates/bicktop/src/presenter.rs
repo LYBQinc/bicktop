@@ -106,7 +106,7 @@ pub struct Presenter {
     width: u32,
     height: u32,
     content_offset: (i32, i32),
-    has_system_backdrop: bool,
+    requested_system_backdrop: bool,
     strategy: Strategy,
     swap_chain_flags: DXGI_SWAP_CHAIN_FLAG,
     frame_latency_waitable: Option<FrameLatencyWaitable>,
@@ -161,7 +161,7 @@ impl Presenter {
                     width,
                     height,
                     content_offset,
-                    has_system_backdrop: material.is_some(),
+                    requested_system_backdrop: material.is_some(),
                     strategy: Strategy::WindowsComposition,
                     swap_chain_flags,
                     frame_latency_waitable,
@@ -194,7 +194,7 @@ impl Presenter {
             width,
             height,
             content_offset,
-            has_system_backdrop: false,
+            requested_system_backdrop: material.is_some(),
             strategy: Strategy::DirectComposition,
             swap_chain_flags,
             frame_latency_waitable,
@@ -234,7 +234,7 @@ impl Presenter {
                         width,
                         height,
                         content_offset: (0, 0),
-                        has_system_backdrop: false,
+                        requested_system_backdrop: false,
                         strategy: Strategy::DirectComposition,
                         swap_chain_flags,
                         frame_latency_waitable,
@@ -272,7 +272,7 @@ impl Presenter {
             width,
             height,
             content_offset: (0, 0),
-            has_system_backdrop: false,
+            requested_system_backdrop: false,
             strategy: Strategy::WindowSwapChain,
             swap_chain_flags,
             frame_latency_waitable,
@@ -326,11 +326,6 @@ impl Presenter {
     }
 
     #[must_use]
-    pub const fn supports_live_backdrop(&self) -> bool {
-        matches!(self.strategy, Strategy::WindowsComposition)
-    }
-
-    #[must_use]
     pub const fn supports_window_motion(&self) -> bool {
         matches!(self.strategy, Strategy::WindowsComposition)
     }
@@ -344,8 +339,8 @@ impl Presenter {
     }
 
     #[must_use]
-    pub const fn has_system_backdrop(&self) -> bool {
-        self.has_system_backdrop
+    pub const fn matches_requested_backdrop(&self, requested: bool) -> bool {
+        self.requested_system_backdrop == requested
     }
 
     #[must_use]

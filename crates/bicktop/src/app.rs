@@ -620,6 +620,7 @@ pub struct App {
     pub(crate) compositor_motion_generation: u64,
     pub(crate) compositor_motion_active_generation: Option<u64>,
     pub(crate) compositor_motion_started_at: Option<Instant>,
+    pub(crate) start_hide_deadline_at: Option<Instant>,
     pub(crate) start_frame_margins_px: (i32, i32, i32, i32),
     pub window_presenter: Option<Presenter>,
     pub window_presenter_revision: u64,

@@ -350,6 +350,7 @@ unsafe extern "system" fn window_proc(
         WM_TIMER if wparam.0 == TIMER_SPARSE => {
             SPARSE_TIMER_DEADLINE.set(None);
             let _ = app.advance_animation_at(Instant::now());
+            finish_start_exit_if_ready(hwnd, app);
             sync_animation_timers(hwnd, app);
             invalidate(hwnd);
             LRESULT(0)

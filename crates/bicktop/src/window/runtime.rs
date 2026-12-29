@@ -18,7 +18,11 @@ pub(super) fn current_frame_latency_waitable(
 pub(super) fn waitable_pacing_active(app: &App) -> bool {
     waitable_pacing_allowed(
         app.waitable_pacing_disabled,
-        app.needs_continuous_frames(),
+        waitable_pacing_eligible(
+            app.animation_active(),
+            app.compositor_motion_active(),
+            app.needs_continuous_frames(),
+        ),
         current_frame_latency_waitable(app).is_some(),
     )
 }
@@ -340,6 +344,7 @@ pub(super) fn apply_start_window(hwnd: HWND, app: &mut App, show: bool) -> Resul
 }
 pub(super) fn show_start_popup(hwnd: HWND, app: &mut App) {
     app.start_hide_delay_elapsed_ms = None;
+    app.clear_start_hide_deadline();
     app.start_hide_requested = false;
     // Position the still-hidden popup first so the screen capture selects the
     // exact pixels underneath it, including composed and layered windows.
@@ -400,14 +405,17 @@ pub(super) fn show_start_popup(hwnd: HWND, app: &mut App) {
 pub(super) fn hide_start_popup(hwnd: HWND, app: &mut App) {
     app.start_hide_delay_elapsed_ms = None;
     if !crate::start_mode::is_visible() {
+        app.clear_start_hide_deadline();
         return;
     }
     let now = Instant::now();
     if crate::start_mode::cancel_hide_for_refresh() {
+        app.clear_start_hide_deadline();
         app.begin_animation_at(AnimationKind::StartOpen, 260, now);
     } else {
         crate::start_mode::begin_hide();
         app.begin_animation_at(AnimationKind::StartClose, 190, now);
+        app.arm_start_hide_deadline(now);
     }
     start_compositor_window_motion(hwnd, app);
     let composition_shadow = app
@@ -510,20 +518,38 @@ pub(super) fn finish_start_exit_if_ready(hwnd: HWND, app: &mut App) {
     {
         hide_start_popup(hwnd, app);
     }
-    if crate::start_mode::is_exit_pending() && start_exit_is_settled(app) {
-        shadow::hide_shadow();
-        // SAFETY: hwnd is the owned start popup and is still live.
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        }
-        crate::start_mode::finish_hide();
-        let _ = app.close_nav_panel();
-        if app.windows_search_pending {
-            app.windows_search_pending = false;
-            crate::start_mode::launch_windows_start_search();
-        }
-        update_diagnostic_title(hwnd, app);
+    if !crate::start_mode::is_exit_pending() {
+        return;
     }
+    let now = Instant::now();
+    let settled = start_exit_is_settled(app);
+    let deadline_expired = app.start_hide_deadline_expired_at(now);
+    if !settled && !deadline_expired {
+        return;
+    }
+    if !settled {
+        // A composition batch can lose its completion notification, leaving
+        // the visual at its transparent endpoint while the HWND stays visible
+        // and topmost. Force the retained motion to its endpoint and hide the
+        // window at the hard deadline.
+        let _ = app.cancel_window_compositor_motion_at(now);
+        app.settle_start_animation();
+        crate::logging::event("start-window.hide.deadline", &[]);
+    }
+    app.clear_start_hide_deadline();
+    REDRAW_PENDING.store(false, std::sync::atomic::Ordering::Release);
+    shadow::hide_shadow();
+    // SAFETY: hwnd is the owned start popup and is still live.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    crate::start_mode::finish_hide();
+    let _ = app.close_nav_panel();
+    if app.windows_search_pending {
+        app.windows_search_pending = false;
+        crate::start_mode::launch_windows_start_search();
+    }
+    update_diagnostic_title(hwnd, app);
 }
 
 pub(super) fn start_popup_hit_test(hwnd: HWND, app: &App, lparam: LPARAM) -> LRESULT {
@@ -809,8 +835,7 @@ fn ensure_window_presenter(
         .flatten();
     let strategy_mismatch = app.window_presenter.as_ref().is_none_or(|presenter| {
         app.run_mode == bicktop_core::RunMode::Start
-            && (presenter.has_system_backdrop() != app.uses_system_material()
-                || (app.uses_system_material() && !presenter.supports_live_backdrop()))
+            && !presenter.matches_requested_backdrop(app.uses_system_material())
     });
     let mut needs_recreate = strategy_mismatch;
     if !needs_recreate

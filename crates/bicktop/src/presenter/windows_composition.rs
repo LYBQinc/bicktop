@@ -299,6 +299,7 @@ pub(super) struct WindowsCompositionSurface {
     graphics_device: CompositionGraphicsDevice,
     shadow_mask_surface: RefCell<Option<CompositionDrawingSurface>>,
     shadow_mask_brush: RefCell<Option<CompositionSurfaceBrush>>,
+    shadow_mask_failed_key: Cell<Option<(u32, u32, u32)>>,
     lens: RefCell<Option<super::liquid_lens::LensDisplacementSurface>>,
     pub(super) swap_chain: IDXGISwapChain1,
     hwnd: HWND,
@@ -447,6 +448,7 @@ impl WindowsCompositionSurface {
             graphics_device,
             shadow_mask_surface: RefCell::new(None),
             shadow_mask_brush: RefCell::new(None),
+            shadow_mask_failed_key: Cell::new(None),
             lens: RefCell::new(lens),
             swap_chain,
             hwnd,
@@ -560,9 +562,16 @@ impl WindowsCompositionSurface {
     fn configure_shadow(&self, spec: Option<ShadowSpec>) {
         let Some(spec) = spec else {
             self.shadow_spec.set(None);
+            self.shadow_mask_failed_key.set(None);
             let _ = self.shadow_visual.SetOpacity(0.0);
             return;
         };
+        let mask_key = self.shadow_mask_key(spec.corner_radius_px);
+        if self.shadow_mask_failed_key.get() == Some(mask_key) {
+            self.shadow_spec.set(Some(spec));
+            let _ = self.shadow_visual.SetOpacity(0.0);
+            return;
+        }
         let has_mask = self.shadow_mask_brush.borrow().is_some();
         if has_mask && self.shadow_spec.get() == Some(spec) {
             return;
@@ -575,19 +584,17 @@ impl WindowsCompositionSurface {
         {
             crate::logging::event("shadow.composition.mask.failed", &[]);
             let _ = error;
-            self.shadow_spec.set(None);
-            let _ = self.shadow_visual.SetOpacity(0.0);
+            self.mark_shadow_mask_failed(spec, mask_key);
             return;
         }
-        let brush = self.shadow_mask_brush.borrow();
-        let Some(brush) = brush.as_ref() else {
-            self.shadow_spec.set(None);
-            let _ = self.shadow_visual.SetOpacity(0.0);
-            return;
-        };
-        let Ok(mask): Result<CompositionBrush> = brush.cast() else {
-            self.shadow_spec.set(None);
-            let _ = self.shadow_visual.SetOpacity(0.0);
+        let mask = self
+            .shadow_mask_brush
+            .borrow()
+            .as_ref()
+            .and_then(|brush| brush.cast::<CompositionBrush>().ok());
+        let Some(mask) = mask else {
+            crate::logging::event("shadow.composition.mask.failed", &[]);
+            self.mark_shadow_mask_failed(spec, mask_key);
             return;
         };
         let _ = self.drop_shadow.SetMask(&mask);
@@ -600,6 +607,22 @@ impl WindowsCompositionSurface {
         let _ = self.drop_shadow.SetOpacity(spec.opacity.clamp(0.0, 1.0));
         let _ = self.shadow_visual.SetOpacity(1.0);
         self.shadow_spec.set(Some(spec));
+        self.shadow_mask_failed_key.set(None);
+    }
+
+    fn shadow_mask_key(&self, corner_radius_px: f32) -> (u32, u32, u32) {
+        let radius = corner_radius_px
+            .max(0.0)
+            .min(self.width.min(self.height) as f32 * 0.5);
+        (self.width, self.height, radius.to_bits())
+    }
+
+    fn mark_shadow_mask_failed(&self, spec: ShadowSpec, mask_key: (u32, u32, u32)) {
+        *self.shadow_mask_surface.borrow_mut() = None;
+        *self.shadow_mask_brush.borrow_mut() = None;
+        self.shadow_spec.set(Some(spec));
+        self.shadow_mask_failed_key.set(Some(mask_key));
+        let _ = self.shadow_visual.SetOpacity(0.0);
     }
 
     pub(super) fn uses_composition_shadow(&self) -> bool {
@@ -665,6 +688,7 @@ impl WindowsCompositionSurface {
         let brush = self.compositor.CreateSurfaceBrushWithSurface(&surface)?;
         *self.shadow_mask_surface.borrow_mut() = Some(surface);
         *self.shadow_mask_brush.borrow_mut() = Some(brush);
+        self.shadow_mask_failed_key.set(None);
         Ok(())
     }
 
@@ -749,6 +773,7 @@ impl WindowsCompositionSurface {
                 let _ = backdrop.SetBrush(&brush);
             }
         }
+        self.shadow_mask_failed_key.set(None);
         let shadow = self.shadow_spec.get();
         if shadow.is_some() {
             *self.shadow_mask_surface.borrow_mut() = None;
@@ -1208,44 +1233,58 @@ fn backdrop_material_brush(
     if sigma <= 0.05 && refraction <= 0.001 {
         return host_backdrop.cast();
     }
-    let source_parameter = CompositionEffectSourceParameter::Create(&HSTRING::from("source"))?;
-    let source: IGraphicsEffectSource = source_parameter.cast()?;
-    let use_lens = refraction > 0.001 && displacement_brush.is_some();
-    // Liquid Glass stays crystal clear in the center with a light watery blur;
-    // Acrylic uses stronger Gaussian frosting.
-    let blur_sigma = if use_lens {
-        (sigma.max(0.0) * 0.08).clamp(1.5, 4.5)
-    } else {
-        (sigma.max(0.0) * 0.25).max(0.01)
-    };
-    let gaussian_effect = BackdropBlurEffect {
-        name: Mutex::new(HSTRING::from("GaussianBlurEffect")),
-        source: Mutex::new(Some(EffectSourcePointer::new(source))),
-        sigma: blur_sigma,
-    };
-    let gaussian_graph: IGraphicsEffect = gaussian_effect.into();
-    let graphics_effect = if use_lens {
-        let gaussian_source: IGraphicsEffectSource = gaussian_graph.cast()?;
-        let disp_param = CompositionEffectSourceParameter::Create(&HSTRING::from("displacement"))?;
-        let disp_source: IGraphicsEffectSource = disp_param.cast()?;
-        let displacement: IGraphicsEffect = LiquidDisplacementEffect {
-            name: Mutex::new(HSTRING::from("LiquidDisplacement")),
-            sources: Mutex::new([
-                Some(EffectSourcePointer::new(gaussian_source)),
-                Some(EffectSourcePointer::new(disp_source)),
-            ]),
-            scale: (refraction * 38.0).clamp(0.0, 76.0),
+    let fallback: CompositionBrush = host_backdrop.cast()?;
+    let effect_brush = (|| -> Result<CompositionBrush> {
+        let source_parameter = CompositionEffectSourceParameter::Create(&HSTRING::from("source"))?;
+        let source: IGraphicsEffectSource = source_parameter.cast()?;
+        let use_lens = refraction > 0.001 && displacement_brush.is_some();
+        // Liquid Glass stays crystal clear in the center with a light watery blur;
+        // Acrylic uses stronger Gaussian frosting.
+        let blur_sigma = if use_lens {
+            (sigma.max(0.0) * 0.08).clamp(1.5, 4.5)
+        } else {
+            (sigma.max(0.0) * 0.25).max(0.01)
+        };
+        let gaussian_effect = BackdropBlurEffect {
+            name: Mutex::new(HSTRING::from("GaussianBlurEffect")),
+            source: Mutex::new(Some(EffectSourcePointer::new(source))),
+            sigma: blur_sigma,
+        };
+        let gaussian_graph: IGraphicsEffect = gaussian_effect.into();
+        let graphics_effect = if use_lens {
+            let gaussian_source: IGraphicsEffectSource = gaussian_graph.cast()?;
+            let disp_param =
+                CompositionEffectSourceParameter::Create(&HSTRING::from("displacement"))?;
+            let disp_source: IGraphicsEffectSource = disp_param.cast()?;
+            let displacement: IGraphicsEffect = LiquidDisplacementEffect {
+                name: Mutex::new(HSTRING::from("LiquidDisplacement")),
+                sources: Mutex::new([
+                    Some(EffectSourcePointer::new(gaussian_source)),
+                    Some(EffectSourcePointer::new(disp_source)),
+                ]),
+                scale: (refraction * 38.0).clamp(0.0, 76.0),
+            }
+            .into();
+            displacement
+        } else {
+            gaussian_graph
+        };
+        let factory = compositor.CreateEffectFactory(&graphics_effect)?;
+        let brush = factory.CreateBrush()?;
+        brush.SetSourceParameter(&HSTRING::from("source"), &host_backdrop)?;
+        if use_lens && let Some(disp) = displacement_brush {
+            brush.SetSourceParameter(&HSTRING::from("displacement"), disp)?;
         }
-        .into();
-        displacement
-    } else {
-        gaussian_graph
-    };
-    let factory = compositor.CreateEffectFactory(&graphics_effect)?;
-    let brush = factory.CreateBrush()?;
-    brush.SetSourceParameter(&HSTRING::from("source"), &host_backdrop)?;
-    if use_lens && let Some(disp) = displacement_brush {
-        brush.SetSourceParameter(&HSTRING::from("displacement"), disp)?;
+        brush.cast()
+    })();
+    match effect_brush {
+        Ok(brush) => Ok(brush),
+        Err(_) => {
+            // Keep the live backdrop visible even when this Windows build
+            // rejects the custom effect graph. Returning Ok lets the caller
+            // cache the fallback parameters and avoid rebuilding every frame.
+            crate::logging::event("backdrop.blur.effect.failed", &[]);
+            Ok(fallback)
+        }
     }
-    brush.cast()
 }

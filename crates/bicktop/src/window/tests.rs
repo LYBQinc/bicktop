@@ -35,6 +35,14 @@ fn waitable_pacing_requires_enabled_continuous_work_and_a_waitable() {
 }
 
 #[test]
+fn waitable_pacing_is_limited_to_app_timeline_frames() {
+    assert!(waitable_pacing_eligible(true, false, true));
+    assert!(!waitable_pacing_eligible(false, false, true));
+    assert!(!waitable_pacing_eligible(true, true, true));
+    assert!(!waitable_pacing_eligible(true, false, false));
+}
+
+#[test]
 fn waitable_pacing_recovers_only_when_the_presenter_revision_changes() {
     assert_eq!(
         recover_waitable_pacing_on_revision_change(true, 7, 7),

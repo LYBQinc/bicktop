@@ -228,6 +228,7 @@ fn test_app_with_paths(board: TileBoard, settings_path: PathBuf, tiles_path: Pat
         compositor_motion_generation: 0,
         compositor_motion_active_generation: None,
         compositor_motion_started_at: None,
+        start_hide_deadline_at: None,
         start_frame_margins_px: (0, 0, 0, 0),
         window_presenter: None,
         window_presenter_revision: 0,
@@ -272,6 +273,42 @@ fn tile_canvas_left_margin_stays_constant_across_window_widths() {
             "width {width} shifted left margin from {expected_margin} to {margin}"
         );
     }
+}
+
+#[test]
+fn start_hide_deadline_is_included_in_sparse_wakes_and_clears() {
+    let mut app = test_app_with_board(TileBoard::default());
+    app.canvas_scrollbar_hovered = true;
+    app.folder_scrollbar_idle_ms.clear();
+    app.context_menu = None;
+    app.closing_context_menu = None;
+    let now = Instant::now();
+    app.animation_duration_ms = 190;
+    app.arm_start_hide_deadline(now);
+    let expected = now
+        + std::time::Duration::from_millis(u64::from(
+            190 + crate::app::animation::START_HIDE_GRACE_MS,
+        ));
+    assert_eq!(app.start_hide_deadline_at, Some(expected));
+    assert!(!app.start_hide_deadline_expired_at(now));
+    assert!(app.start_hide_deadline_expired_at(expected));
+    let wake = app
+        .next_sparse_wake_ms()
+        .expect("deadline should schedule a wake");
+    assert!((1..=350).contains(&wake));
+
+    app.start_hide_deadline_at = Some(Instant::now() - std::time::Duration::from_millis(1));
+    assert_eq!(app.next_sparse_wake_ms(), Some(0));
+
+    app.start_hide_deadline_at = Some(Instant::now() + std::time::Duration::from_millis(500));
+    let wake = app
+        .next_sparse_wake_ms()
+        .expect("deadline should schedule a wake");
+    assert!((1..=500).contains(&wake));
+
+    app.clear_start_hide_deadline();
+    assert_eq!(app.start_hide_deadline_at, None);
+    assert_eq!(app.next_sparse_wake_ms(), None);
 }
 
 #[test]

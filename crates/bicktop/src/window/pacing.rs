@@ -55,6 +55,14 @@ pub(super) fn waitable_pacing_allowed(
     !disabled && needs_continuous_frames && has_waitable
 }
 
+pub(super) fn waitable_pacing_eligible(
+    animation_active: bool,
+    compositor_motion_active: bool,
+    needs_continuous_frames: bool,
+) -> bool {
+    animation_active && !compositor_motion_active && needs_continuous_frames
+}
+
 pub(super) fn recover_waitable_pacing_on_revision_change(
     disabled: bool,
     seen_revision: u64,

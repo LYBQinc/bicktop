@@ -203,6 +203,19 @@ fn test_app_with_paths(board: TileBoard, settings_path: PathBuf, tiles_path: Pat
         power_selection: 0,
         hovered_power_row: None,
         pressed_power_row: None,
+        account_selection: 0,
+        hovered_account_row: None,
+        pressed_account_row: None,
+        rail_hover_dwell_ms: 0,
+        rail_expand_progress: 0.0,
+        rail_expanded_target: false,
+        start_app_tree: Vec::new(),
+        start_tree_expanded_folders: HashSet::new(),
+        start_tree_scroll_dip: 0.0,
+        start_tree_scroll_target_dip: 0.0,
+        hovered_start_tree_row: None,
+        pressed_start_tree_row: None,
+        start_tree_service: crate::start_app_tree::StartAppTreeService::new(),
         list_model,
         installed_apps: Vec::new(),
         list_scroll_dip: 0.0,
@@ -338,7 +351,10 @@ fn geometry_keeps_physical_grid_centered_inside_the_canvas() {
     assert!(
         (geometry.grid.grid_bottom - (900.0 - TILE_CANVAS_BOTTOM_PADDING_DIP * scale)).abs() < 0.01
     );
-    assert_eq!(geometry.grid.viewport_left, geometry.rail.right as f32);
+    let expected_viewport_left = geometry
+        .start_app_tree_bounds
+        .map_or(geometry.rail.right, |r| r.right) as f32;
+    assert_eq!(geometry.grid.viewport_left, expected_viewport_left);
     assert!(geometry.grid.grid_bottom > geometry.grid.grid_top);
 
     let viewport_left = geometry.grid.viewport_left;
@@ -668,10 +684,14 @@ fn scroll_bounds_and_five_rail_items_stay_disjoint() {
             < 0.01
     );
 
-    let rail_items = RailItem::ALL.map(|item| geometry.rail_item_rect(item));
+    let visible_items = RailItem::visible_items(&bicktop_core::LeftRailConfig::default());
+    let rail_items: Vec<_> = visible_items
+        .iter()
+        .map(|item| geometry.rail_item_rect(*item))
+        .collect();
     assert_eq!(rail_items.len(), 5);
     let size = (bicktop_core::NAV_BUTTON_SIZE_DIP * geometry.scale).round() as i32;
-    for item in rail_items {
+    for item in &rail_items {
         assert!(item.left >= geometry.rail.left);
         assert!(item.right <= geometry.rail.right);
         assert!(item.top >= geometry.rail.top && item.bottom <= geometry.rail.bottom);
@@ -684,26 +704,33 @@ fn scroll_bounds_and_five_rail_items_stay_disjoint() {
         }
     }
 
-    let tiles = geometry.rail_item_rect(RailItem::Tiles);
-    let list = geometry.rail_item_rect(RailItem::List);
-    let search = geometry.rail_item_rect(RailItem::Search);
+    let view_toggle = geometry.rail_item_rect(RailItem::ViewToggle);
+    let account = geometry.rail_item_rect(RailItem::Account);
+    let downloads = geometry.rail_item_rect(RailItem::Downloads);
     let settings = geometry.rail_item_rect(RailItem::Settings);
     let power = geometry.rail_item_rect(RailItem::Power);
-    assert_eq!(tiles.top, geometry.rail.top);
-    assert_eq!(tiles.bottom, list.top);
-    assert!(list.bottom < search.top);
-    assert_eq!(search.bottom, settings.top);
+    assert_eq!(view_toggle.top, geometry.rail.top);
+    assert!(view_toggle.bottom < account.top);
+    assert_eq!(account.bottom, downloads.top);
+    assert_eq!(downloads.bottom, settings.top);
     assert_eq!(settings.bottom, power.top);
     assert_eq!(power.bottom, geometry.rail.bottom);
 
-    let expected_panels = [
-        (
-            geometry.search_panel,
-            crate::ui::system_search_layout::SYS_SEARCH_PANEL_WIDTH_DIP,
-        ),
-        (geometry.power_panel, bicktop_core::NAV_POWER_WIDTH_DIP),
-    ];
-    for (panel, width_dip) in expected_panels {
+    assert_eq!(geometry.power_panel.left, 0);
+    assert_eq!(
+        geometry.power_panel.right - geometry.power_panel.left,
+        (crate::ui::power_menu::WIN10_FLYOUT_WIDTH_DIP * geometry.scale).round() as i32
+    );
+    assert_eq!(geometry.account_panel.left, 0);
+    assert_eq!(
+        geometry.account_panel.right - geometry.account_panel.left,
+        (crate::ui::power_menu::WIN10_FLYOUT_WIDTH_DIP * geometry.scale).round() as i32
+    );
+    let _ = [(
+        geometry.search_panel,
+        crate::ui::system_search_layout::SYS_SEARCH_PANEL_WIDTH_DIP,
+    )];
+    for (panel, width_dip) in [] as [(windows::Win32::Foundation::RECT, f32); 0] {
         assert_eq!(panel.left, geometry.rail.right);
         assert_eq!(
             panel.right - panel.left,

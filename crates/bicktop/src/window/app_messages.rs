@@ -32,6 +32,14 @@ pub(super) fn dispatch_app_message(hwnd: HWND, app: &mut App, message: u32) -> O
             sync_animation_timers(hwnd, app);
             invalidate(hwnd);
         }
+        WM_APP_START_TREE_READY => {
+            if let Some(groups) = app.start_tree_service.take_ready() {
+                app.start_app_tree = groups;
+                app.start_tree_scroll_dip = 0.0;
+                app.start_tree_scroll_target_dip = 0.0;
+                invalidate(hwnd);
+            }
+        }
         WM_APP_TOGGLE_MODE => {
             toggle_window_mode(hwnd, app);
             sync_animation_timers(hwnd, app);

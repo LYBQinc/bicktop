@@ -76,6 +76,27 @@ impl Painter<'_> {
                     background,
                 );
             }
+            PowerCommand::Hibernate => {
+                // Win10 clock icon for Hibernate
+                let radius = self.px(5.7);
+                self.ellipse_outline(center_x, center_y, radius, radius, foreground, stroke);
+                self.line(
+                    center_x,
+                    center_y,
+                    center_x,
+                    center_y - self.px(3.4),
+                    foreground,
+                    strong_stroke,
+                );
+                self.line(
+                    center_x,
+                    center_y,
+                    center_x + self.px(2.8),
+                    center_y + self.px(1.2),
+                    foreground,
+                    strong_stroke,
+                );
+            }
             PowerCommand::Shutdown => {
                 let radius = self.px(5.7);
                 let ring_center_y = center_y + self.px(0.9);

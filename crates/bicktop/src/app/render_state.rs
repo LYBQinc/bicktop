@@ -367,7 +367,7 @@ impl App {
 
     #[must_use]
     pub fn geometry(&self) -> UiGeometry {
-        let mut geometry = geometry::compute_geometry_with_gaps(
+        let mut geometry = geometry::compute_geometry_full(
             (self.width, self.height),
             self.scale,
             self.settings.group_units,
@@ -376,6 +376,9 @@ impl App {
             self.settings.group_gap_dip,
             (self.work_area_bottom, self.work_area_height),
             self.run_mode,
+            &self.settings.left_rail,
+            self.rail_expand_progress,
+            self.view_mode,
         );
         geometry.resize_search_panel(self.search_panel_height_dip);
         geometry

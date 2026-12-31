@@ -16,6 +16,7 @@ pub mod run_mode;
 pub mod search;
 pub mod settings;
 pub mod size_transition;
+pub mod start_app_tree;
 pub mod start_pins;
 pub mod system_search;
 pub mod system_settings_catalog;
@@ -71,8 +72,10 @@ pub use list_view::{
     layout_list_view, time_bucket,
 };
 pub use navigation::{
-    PowerCommand, PowerDispatch, RailItem, RailRect, SearchInputState, TileDefaultAction, ViewMode,
-    default_action_for_kind, move_search_selection, rail_item_rect, select_power_command,
+    AccountCommand, NAV_RAIL_EXPANDED_WIDTH_DIP, PowerCommand, PowerDispatch, RailItem, RailRect,
+    START_APP_TREE_WIDTH_DIP, SearchInputState, TileDefaultAction, ViewMode,
+    default_action_for_kind, move_search_selection, rail_item_rect, rail_item_rects_for_config,
+    select_power_command,
 };
 pub use run_mode::{
     AnimationRefreshMode, ContextMenuScope, CustomHotkey, LeftRailConfig, RunMode, StartAnchor,
@@ -112,6 +115,11 @@ pub use settings::{
     parse_settings_bytes,
 };
 pub use size_transition::{SizeTransitionState, SizeTransitionVisual};
+pub use start_app_tree::{
+    START_APP_FOLDER_HEIGHT_DIP, START_APP_GROUP_HEADER_HEIGHT_DIP, START_APP_ITEM_HEIGHT_DIP,
+    START_APP_RECENT_ITEM_HEIGHT_DIP, StartAppGroup, StartAppItem, StartAppNode, StartAppRow,
+    StartAppRowKind, build_start_app_tree, flatten_start_app_tree,
+};
 pub use start_pins::{
     START_PINS_GROUP_ID, START_PINS_GROUP_TITLE, StartPinSyncReport, StartPinnedItem,
     parse_start_layout, start_pin_stable_id, sync_start_pinned_tiles,

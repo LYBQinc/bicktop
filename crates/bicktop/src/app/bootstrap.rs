@@ -196,6 +196,19 @@ impl App {
             power_selection: 0,
             hovered_power_row: None,
             pressed_power_row: None,
+            account_selection: 0,
+            hovered_account_row: None,
+            pressed_account_row: None,
+            rail_hover_dwell_ms: 0,
+            rail_expand_progress: 0.0,
+            rail_expanded_target: false,
+            start_app_tree: Vec::new(),
+            start_tree_expanded_folders: HashSet::new(),
+            start_tree_scroll_dip: 0.0,
+            start_tree_scroll_target_dip: 0.0,
+            hovered_start_tree_row: None,
+            pressed_start_tree_row: None,
+            start_tree_service: crate::start_app_tree::StartAppTreeService::new(),
             list_model,
             installed_apps: Vec::new(),
             list_sort_open: false,
@@ -236,6 +249,7 @@ impl App {
         self.icons.set_hwnd(hwnd);
         self.folder_service.set_hwnd(hwnd);
         self.search_service.start(hwnd);
+        self.start_tree_service.start(hwnd);
         // SAFETY: hwnd is the live window receiving WM_CREATE on this UI thread.
         let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
         self.scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };

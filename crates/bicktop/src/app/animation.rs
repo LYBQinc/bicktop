@@ -479,6 +479,71 @@ impl App {
         if self.advance_search_panel_height(delta_ms) {
             changed = true;
         }
+        // Hover-expand left rail dwell (180 ms) & smooth expansion animation (160 ms).
+        let in_collapsed_rail = self
+            .geometry()
+            .rail_layout
+            .collapsed_contains(self.pointer_x, self.pointer_y);
+        let in_expanded_rail = self
+            .geometry()
+            .rail_layout
+            .contains(self.pointer_x, self.pointer_y);
+        let flyout_open = matches!(self.nav_panel, NavPanel::Power | NavPanel::Account);
+        let drag_active = self.active_tile_drag.is_some()
+            || self.active_group_drag.is_some()
+            || self.context_menu.is_some();
+        if !drag_active && (in_collapsed_rail || flyout_open) {
+            if !self.rail_expanded_target {
+                if self.rail_expand_progress > 0.05 || flyout_open {
+                    self.rail_expanded_target = true;
+                    changed = true;
+                } else {
+                    self.rail_hover_dwell_ms = self.rail_hover_dwell_ms.saturating_add(delta_ms);
+                    if self.rail_hover_dwell_ms >= 180 {
+                        self.rail_expanded_target = true;
+                    }
+                    changed = true;
+                }
+            }
+        } else if !drag_active && self.rail_expand_progress > 0.05 && in_expanded_rail {
+            self.rail_expanded_target = true;
+        } else {
+            self.rail_hover_dwell_ms = 0;
+            self.rail_expanded_target = false;
+        }
+        let target_expand = if self.rail_expanded_target {
+            1.0_f32
+        } else {
+            0.0_f32
+        };
+        if (self.rail_expand_progress - target_expand).abs() > 0.001 {
+            let expand_dur = self.scaled_ui_duration(160);
+            if expand_dur == 0 {
+                self.rail_expand_progress = target_expand;
+            } else {
+                let step = dt_ms_f32 / expand_dur as f32;
+                if target_expand > self.rail_expand_progress {
+                    self.rail_expand_progress = (self.rail_expand_progress + step).min(1.0);
+                } else {
+                    self.rail_expand_progress = (self.rail_expand_progress - step).max(0.0);
+                }
+            }
+            changed = true;
+        }
+        // Smooth scroll for docked Start app tree.
+        let tree_max = self.start_tree_max_scroll_dip();
+        let (next_tree, target_tree, tree_changed) = Self::step_scroll_axis(
+            self.start_tree_scroll_dip,
+            self.start_tree_scroll_target_dip,
+            tree_max,
+            dt_ms_f32,
+            self.animation_scale(),
+        );
+        self.start_tree_scroll_target_dip = target_tree;
+        self.start_tree_scroll_dip = next_tree;
+        if tree_changed {
+            changed = true;
+        }
 
         if self.wallpaper.advance(delta_ms) {
             changed = true;
@@ -683,6 +748,13 @@ impl App {
     #[must_use]
     pub fn is_scrolling_active(&self) -> bool {
         smooth_scroll_is_active(self.scroll_dip, self.scroll_target_dip)
+            || (self.rail_expanded_target && self.rail_expand_progress < 0.999)
+            || (!self.rail_expanded_target && self.rail_expand_progress > 0.001)
+            || (self.rail_hover_dwell_ms > 0 && self.rail_hover_dwell_ms < 180)
+            || smooth_scroll_is_active(
+                self.start_tree_scroll_dip,
+                self.start_tree_scroll_target_dip,
+            )
             || smooth_scroll_is_active(self.list_scroll_dip, self.list_scroll_target_dip)
             || self.dragging_canvas_scrollbar.is_some()
             || self.dragging_folder_scrollbar.is_some()
@@ -744,6 +816,13 @@ impl App {
             || (self.nav_press_outgoing_item.is_some()
                 && self.nav_press_outgoing_elapsed_ms
                     < self.scaled_animation_duration(NAV_RAIL_PRESS_MS))
+            || (self.rail_expanded_target && self.rail_expand_progress < 0.999)
+            || (!self.rail_expanded_target && self.rail_expand_progress > 0.001)
+            || (self.rail_hover_dwell_ms > 0 && self.rail_hover_dwell_ms < 180)
+            || smooth_scroll_is_active(
+                self.start_tree_scroll_dip,
+                self.start_tree_scroll_target_dip,
+            )
             || smooth_scroll_is_active(self.list_scroll_dip, self.list_scroll_target_dip)
     }
 
@@ -808,6 +887,8 @@ impl App {
             || self.pressed_rail_item.is_some()
             || self.pressed_search_row.is_some()
             || self.pressed_power_row.is_some()
+            || self.pressed_account_row.is_some()
+            || self.pressed_start_tree_row.is_some()
             || self.pressed_list_tile.is_some()
             || self.active_tile_drag.is_some()
             || self.active_group_drag.is_some()

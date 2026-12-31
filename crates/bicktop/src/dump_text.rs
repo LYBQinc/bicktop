@@ -52,11 +52,13 @@ fn run(args: &[String]) -> Result<(), String> {
         run_mode == bicktop_core::RunMode::Desktop
     );
     println!("right_pane_text=");
-    println!("rail_count={}", RailItem::ALL.len());
-    for (index, item) in RailItem::ALL.into_iter().enumerate() {
+    let visible_rail = RailItem::visible_items(&loaded.settings.left_rail);
+    println!("rail_count={}", visible_rail.len());
+    for (index, item) in visible_rail.iter().enumerate() {
         println!("rail[{index}]={}", item.label());
     }
-    println!("rail_layout=top:磁贴视图,列表视图;bottom:搜索,设置,电源");
+    let rail_names: Vec<&str> = visible_rail.iter().map(|i| i.label()).collect();
+    println!("rail_layout={}", rail_names.join(","));
     println!("list_sort_mode={}", loaded.settings.list_sort_mode.slug());
     println!(
         "list_sort_descending={}",

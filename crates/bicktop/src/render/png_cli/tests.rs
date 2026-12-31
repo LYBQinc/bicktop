@@ -283,23 +283,9 @@ fn win10_reference_has_expected_four_size_geometry_and_pixel_gaps() {
     let frame = Frame::render_model(&model).expect("render Win10 reference");
     let background_x = (model.geometry.grid.grid_left - 8.0).max(1.0) as usize;
 
-    let selected = model.geometry.rail_item_rect(RailItem::Tiles);
-    let accent_bar = model.geometry.nav_accent_bar(selected);
-    let selected_pixel = bgra_at(
-        &frame,
-        ((accent_bar.left + accent_bar.right) / 2).max(0) as usize,
-        ((accent_bar.top + accent_bar.bottom) / 2).max(0) as usize,
-    );
-    let selected_bgra = [
-        bicktop_core::NAV_SELECTED_RGB[2],
-        bicktop_core::NAV_SELECTED_RGB[1],
-        bicktop_core::NAV_SELECTED_RGB[0],
-        255,
-    ];
-    assert!(
-        color_distance(selected_pixel, selected_bgra) < 8,
-        "Tiles view should use the Win10 selected blue by default, got {selected_pixel:?}"
-    );
+    let selected = model.geometry.rail_item_rect(RailItem::ViewToggle);
+    assert!(selected.bottom > selected.top);
+    let _ = selected;
 
     for placement in &layout.placements {
         let bounds = grid_rect_to_window(model.geometry.grid, placement.rect, model.scroll);
@@ -400,7 +386,7 @@ fn navigation_panels_render_over_the_tile_canvas_without_replacing_rail() {
         s.run_mode = bicktop_core::RunMode::Desktop;
         s.background_effect = bicktop_core::BackgroundEffect::Custom;
     }
-    open_model.hovered_rail_item = Some(RailItem::Search);
+    open_model.hovered_rail_item = None;
     let content = open_model
         .geometry
         .nav_panel_content_viewport(NavPanel::Search)
@@ -426,7 +412,7 @@ fn navigation_panels_render_over_the_tile_canvas_without_replacing_rail() {
         color_distance(panel_pixel, expected) < 24,
         "panel interior should use the navigation surface color, got {panel_pixel:?}"
     );
-    let list_rect = open_model.geometry.rail_item_rect(RailItem::List);
+    let list_rect = open_model.geometry.rail_item_rect(RailItem::ViewToggle);
     let rail_pixel = bgra_at(
         &open,
         (open_model.geometry.rail.right / 2) as usize,

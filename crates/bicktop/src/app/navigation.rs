@@ -58,6 +58,8 @@ impl App {
         self.sys_search_menu_hovered = None;
         self.hovered_power_row = None;
         self.pressed_power_row = None;
+        self.hovered_account_row = None;
+        self.pressed_account_row = None;
         self.shell_focus_target = ShellFocusTarget::Canvas;
         self.letter_index_open = false;
         changed
@@ -71,36 +73,52 @@ impl App {
     }
 
     pub(super) fn activate_rail_item(&mut self, item: RailItem) -> bool {
-        if let Some(mode) = item.view_mode() {
-            let _ = self.close_nav_panel();
-            if self.view_mode != mode {
-                self.change_view_mode(mode);
-            } else {
-                self.shell_focus_target = ShellFocusTarget::Canvas;
+        match item {
+            RailItem::ViewToggle => {
+                let _ = self.close_nav_panel();
+                let next = if self.view_mode == ViewMode::Tiles {
+                    ViewMode::List
+                } else {
+                    ViewMode::Tiles
+                };
+                self.change_view_mode(next);
+                true
             }
-            return true;
-        }
-        if item == RailItem::Settings {
-            let _ = self.close_nav_panel();
-            self.settings_open_requested = true;
-            return true;
-        }
-        if item == RailItem::Search {
-            self.request_windows_search();
-            return true;
-        }
-        let panel = match item {
-            RailItem::Power => NavPanel::Power,
-            RailItem::Search | RailItem::Settings | RailItem::Tiles | RailItem::List => {
-                return true;
+            RailItem::Power => {
+                if self.nav_panel == NavPanel::Power {
+                    let _ = self.close_nav_panel();
+                } else {
+                    self.open_nav_panel(NavPanel::Power);
+                }
+                true
             }
-        };
-        if self.nav_panel == panel {
-            let _ = self.close_nav_panel();
-        } else {
-            self.open_nav_panel(panel);
+            RailItem::Account => {
+                if self.nav_panel == NavPanel::Account {
+                    let _ = self.close_nav_panel();
+                } else {
+                    self.open_nav_panel(NavPanel::Account);
+                }
+                true
+            }
+            RailItem::Settings
+            | RailItem::Explorer
+            | RailItem::Documents
+            | RailItem::Downloads
+            | RailItem::Music
+            | RailItem::Pictures
+            | RailItem::Videos
+            | RailItem::Network
+            | RailItem::PersonalFolder => {
+                let _ = self.close_nav_panel();
+                if let Err(error) = crate::power::open_rail_shortcut(item) {
+                    self.status_text = format!("无法打开{}：{error}", item.label());
+                    self.status_is_error = true;
+                } else if self.run_mode == RunMode::Start && !self.import_mode {
+                    crate::start_mode::request_collapse();
+                }
+                true
+            }
         }
-        true
     }
 
     #[allow(dead_code)]
@@ -122,7 +140,7 @@ impl App {
         self.nav_panel_elapsed_ms = 0;
         self.nav_panel_duration_ms = self.scaled_ui_duration(match panel {
             NavPanel::Search => NAV_PANEL_ENTER_MS,
-            NavPanel::Power => NAV_POWER_ENTER_MS,
+            NavPanel::Power | NavPanel::Account => NAV_POWER_ENTER_MS,
             NavPanel::Closed => 0,
         });
         self.pressed_rail_item = None;
@@ -142,6 +160,10 @@ impl App {
             NavPanel::Power => {
                 self.power_selection = self.power_selection.min(PowerCommand::ALL.len() - 1);
                 self.shell_focus_target = ShellFocusTarget::PowerRow(self.power_selection);
+            }
+            NavPanel::Account => {
+                self.account_selection = self.account_selection.min(AccountCommand::ALL.len() - 1);
+                self.shell_focus_target = ShellFocusTarget::AccountRow(self.account_selection);
             }
             NavPanel::Closed => {}
         }
@@ -344,6 +366,93 @@ impl App {
         true
     }
 
+    pub(super) fn execute_account_row(&mut self, row_index: usize) -> bool {
+        let Some(command) = AccountCommand::ALL.get(row_index).copied() else {
+            return false;
+        };
+        let _ = self.close_nav_panel();
+        if let Err(error) = crate::power::execute_account(command) {
+            self.status_text = format!("无法执行账户操作：{error}");
+            self.status_is_error = true;
+        } else if self.run_mode == RunMode::Start && !self.import_mode {
+            crate::start_mode::request_collapse();
+        }
+        true
+    }
+
+    pub(crate) fn start_tree_rows(&self) -> (Vec<bicktop_core::StartAppRow>, f32) {
+        flatten_start_app_tree(&self.start_app_tree, &self.start_tree_expanded_folders)
+    }
+
+    pub(crate) fn start_tree_max_scroll_dip(&self) -> f32 {
+        let geometry = self.geometry();
+        let Some(bounds) = geometry.start_app_tree_bounds else {
+            return 0.0;
+        };
+        let (_, content_h) = self.start_tree_rows();
+        let view_h = (bounds.bottom - bounds.top).max(0) as f32 / geometry.scale.max(0.1);
+        (content_h - view_h).max(0.0)
+    }
+
+    pub(crate) fn start_tree_row_at(&self, x: i32, y: i32) -> Option<usize> {
+        let geometry = self.geometry();
+        let bounds = geometry.start_app_tree_bounds?;
+        if !point_in_rect(&bounds, x, y) || geometry.nav_rail_contains(x, y) {
+            return None;
+        }
+        let scale = geometry.scale.max(0.1);
+        let y_dip = (y - bounds.top) as f32 / scale + self.start_tree_scroll_dip;
+        let (rows, _) = self.start_tree_rows();
+        rows.iter()
+            .position(|r| y_dip >= r.y_dip && y_dip < r.y_dip + r.height_dip)
+    }
+
+    pub(super) fn activate_start_tree_row(&mut self, row_index: usize) -> bool {
+        let (rows, _) = self.start_tree_rows();
+        let Some(row) = rows.get(row_index) else {
+            return false;
+        };
+        match &row.kind {
+            StartAppRowKind::GroupHeader { .. } => false,
+            StartAppRowKind::Folder { key, .. } => {
+                if !self.start_tree_expanded_folders.remove(key) {
+                    self.start_tree_expanded_folders.insert(key.clone());
+                }
+                let max = self.start_tree_max_scroll_dip();
+                self.start_tree_scroll_target_dip =
+                    self.start_tree_scroll_target_dip.clamp(0.0, max);
+                self.start_tree_scroll_dip = self.start_tree_scroll_dip.clamp(0.0, max);
+                true
+            }
+            StartAppRowKind::App { item, .. } => {
+                let target = item.target.clone();
+                self.launch_target_raw(&target);
+                if self.run_mode == RunMode::Start && !self.import_mode {
+                    crate::start_mode::request_collapse();
+                }
+                true
+            }
+        }
+    }
+
+    pub(crate) fn launch_target_raw(&mut self, target: &str) {
+        let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+        let res = unsafe {
+            windows::Win32::UI::Shell::ShellExecuteW(
+                Some(self.hwnd),
+                windows::core::w!("open"),
+                windows::core::PCWSTR(wide.as_ptr()),
+                windows::core::PCWSTR::null(),
+                windows::core::PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if res.0 as isize <= 32 {
+            self.status_text = format!("无法打开：{target}");
+            self.status_is_error = true;
+        }
+    }
+
     pub(crate) fn panel_row_at_pointer(&self, panel: NavPanel, x: i32, y: i32) -> Option<usize> {
         let geometry = self.geometry();
         match panel {
@@ -359,6 +468,7 @@ impl App {
                 layout.rows.get(row)?.keyboard_index
             }
             NavPanel::Power => geometry.power_menu.row_at(x, y),
+            NavPanel::Account => geometry.account_menu.row_at(x, y),
             NavPanel::Closed => None,
         }
     }
@@ -373,50 +483,66 @@ impl App {
         if geometry.nav_rail_contains(x, y) {
             return true;
         }
-        if !self.nav_panel.is_open() {
-            return false;
-        }
-        let panel = self.nav_panel;
-        if panel == NavPanel::Search {
-            if self.handle_sys_search_lbutton_down(x, y) || geometry.nav_panel_contains(panel, x, y)
-            {
-                return true;
-            }
-            let starts_on_canvas_target = self.run_mode == RunMode::Start
-                && match self.view_mode {
-                    ViewMode::Tiles => self.tile_at(x, y).is_some(),
-                    ViewMode::List => self.list_entry_at(x, y).is_some(),
-                };
-            let _ = self.close_nav_panel();
-            return !starts_on_canvas_target;
-        }
-        if !geometry.nav_panel_contains(panel, x, y) {
-            let starts_on_canvas_target = self.run_mode == RunMode::Start
-                && match self.view_mode {
-                    ViewMode::Tiles => self.tile_at(x, y).is_some(),
-                    ViewMode::List => self.list_entry_at(x, y).is_some(),
-                };
-            let _ = self.close_nav_panel();
-            return !starts_on_canvas_target;
-        }
-        let row = self.panel_row_at_pointer(panel, x, y);
-        match panel {
-            NavPanel::Search => {
-                self.search_selection = row.or(self.search_selection);
-                self.hovered_search_row = row;
-                self.pressed_search_row = row;
-            }
-            NavPanel::Power => {
-                self.power_selection = row.unwrap_or(self.power_selection);
-                self.hovered_power_row = row;
-                self.pressed_power_row = row;
-                if let Some(index) = row {
-                    self.shell_focus_target = ShellFocusTarget::PowerRow(index);
+        if self.nav_panel.is_open() {
+            let panel = self.nav_panel;
+            if panel == NavPanel::Search {
+                if self.handle_sys_search_lbutton_down(x, y)
+                    || geometry.nav_panel_contains(panel, x, y)
+                {
+                    return true;
                 }
+                let starts_on_canvas_target = self.run_mode == RunMode::Start
+                    && match self.view_mode {
+                        ViewMode::Tiles => self.tile_at(x, y).is_some(),
+                        ViewMode::List => self.list_entry_at(x, y).is_some(),
+                    };
+                let _ = self.close_nav_panel();
+                return !starts_on_canvas_target;
             }
-            NavPanel::Closed => {}
+            if !geometry.nav_panel_contains(panel, x, y) {
+                let starts_on_canvas_target = self.run_mode == RunMode::Start
+                    && match self.view_mode {
+                        ViewMode::Tiles => self.tile_at(x, y).is_some(),
+                        ViewMode::List => self.list_entry_at(x, y).is_some(),
+                    };
+                let _ = self.close_nav_panel();
+                return !starts_on_canvas_target;
+            }
+            let row = self.panel_row_at_pointer(panel, x, y);
+            match panel {
+                NavPanel::Search => {
+                    self.search_selection = row.or(self.search_selection);
+                    self.hovered_search_row = row;
+                    self.pressed_search_row = row;
+                }
+                NavPanel::Power => {
+                    self.power_selection = row.unwrap_or(self.power_selection);
+                    self.hovered_power_row = row;
+                    self.pressed_power_row = row;
+                    if let Some(index) = row {
+                        self.shell_focus_target = ShellFocusTarget::PowerRow(index);
+                    }
+                }
+                NavPanel::Account => {
+                    self.account_selection = row.unwrap_or(self.account_selection);
+                    self.hovered_account_row = row;
+                    self.pressed_account_row = row;
+                    if let Some(index) = row {
+                        self.shell_focus_target = ShellFocusTarget::AccountRow(index);
+                    }
+                }
+                NavPanel::Closed => {}
+            }
+            return true;
         }
-        true
+        if let Some(row) = self.start_tree_row_at(x, y) {
+            self.pressed_start_tree_row = Some(row);
+            self.hovered_start_tree_row = Some(row);
+            return true;
+        }
+        geometry
+            .start_app_tree_bounds
+            .is_some_and(|r| point_in_rect(&r, x, y))
     }
 
     pub(super) fn handle_nav_lbutton_up(&mut self, x: i32, y: i32) -> bool {
@@ -429,6 +555,12 @@ impl App {
                 }
             } else {
                 self.hovered_rail_item = geometry.rail_item_at(x, y);
+            }
+            return true;
+        }
+        if let Some(row) = self.pressed_start_tree_row.take() {
+            if self.start_tree_row_at(x, y) == Some(row) {
+                let _ = self.activate_start_tree_row(row);
             }
             return true;
         }
@@ -446,13 +578,34 @@ impl App {
             }
             return true;
         }
+        if let Some(row) = self.pressed_account_row.take() {
+            if self.panel_row_at_pointer(NavPanel::Account, x, y) == Some(row) {
+                self.account_selection = row;
+                let _ = self.execute_account_row(row);
+            }
+            return true;
+        }
         self.nav_consumes_pointer(x, y)
     }
 
     pub(super) fn handle_nav_pointer_move(&mut self, x: i32, y: i32) -> bool {
         let geometry = self.geometry();
         let previous_item = self.hovered_rail_item;
+        let previous_tree = self.hovered_start_tree_row;
         self.hovered_rail_item = geometry.rail_item_at(x, y);
+        let in_collapsed = geometry.rail_layout.collapsed_contains(x, y);
+        let in_expanded = geometry.rail_layout.contains(x, y);
+        let keep_expanded = matches!(self.nav_panel, NavPanel::Power | NavPanel::Account)
+            || (self.rail_expand_progress > 0.05 && in_expanded);
+        if in_collapsed || keep_expanded {
+            if keep_expanded {
+                self.rail_expanded_target = true;
+            }
+        } else {
+            self.rail_hover_dwell_ms = 0;
+            self.rail_expanded_target = false;
+        }
+
         if self.nav_panel.is_open() {
             let panel = self.nav_panel;
             if panel == NavPanel::Search {
@@ -465,11 +618,14 @@ impl App {
             };
             self.hovered_search_row = (panel == NavPanel::Search).then_some(row).flatten();
             self.hovered_power_row = (panel == NavPanel::Power).then_some(row).flatten();
+            self.hovered_account_row = (panel == NavPanel::Account).then_some(row).flatten();
             return true;
         }
         self.hovered_search_row = None;
         self.hovered_power_row = None;
-        previous_item != self.hovered_rail_item && self.hovered_rail_item.is_some()
+        self.hovered_account_row = None;
+        self.hovered_start_tree_row = self.start_tree_row_at(x, y);
+        (previous_item != self.hovered_rail_item) || (previous_tree != self.hovered_start_tree_row)
     }
 
     pub fn handle_nav_panel_key(&mut self, key: u16) -> bool {
@@ -545,6 +701,30 @@ impl App {
                     self.shell_focus_target = ShellFocusTarget::PowerRow(self.power_selection);
                 }
             }
+            NavPanel::Account => {
+                let count = AccountCommand::ALL.len();
+                match key {
+                    value if value == VK_UP.0 => {
+                        self.account_selection = if self.account_selection == 0 {
+                            count - 1
+                        } else {
+                            self.account_selection - 1
+                        };
+                    }
+                    value if value == VK_DOWN.0 => {
+                        self.account_selection = (self.account_selection + 1) % count;
+                    }
+                    value if value == VK_HOME.0 => self.account_selection = 0,
+                    value if value == VK_END.0 => self.account_selection = count - 1,
+                    value if value == VK_RETURN.0 || value == VK_SPACE.0 => {
+                        let _ = self.execute_account_row(self.account_selection);
+                    }
+                    _ => {}
+                }
+                if self.nav_panel == NavPanel::Account {
+                    self.shell_focus_target = ShellFocusTarget::AccountRow(self.account_selection);
+                }
+            }
             NavPanel::Closed => return false,
         }
         true
@@ -565,6 +745,13 @@ impl App {
         self.sys_search_menu_hovered = None;
         self.hovered_power_row = None;
         self.pressed_power_row = None;
+        self.hovered_account_row = None;
+        self.pressed_account_row = None;
+        self.rail_hover_dwell_ms = 0;
+        self.rail_expanded_target = false;
+        self.rail_expand_progress = 0.0;
+        self.hovered_start_tree_row = None;
+        self.pressed_start_tree_row = None;
         self.hovered_list_tile = None;
         self.pressed_list_tile = None;
         self.letter_index_open = false;

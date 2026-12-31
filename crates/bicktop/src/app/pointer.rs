@@ -598,12 +598,28 @@ impl App {
                         let _ = self.handle_sys_search_wheel(wheel_delta);
                     }
                 }
-                NavPanel::Power | NavPanel::Closed => {}
+                NavPanel::Power | NavPanel::Account | NavPanel::Closed => {}
             }
             return true;
         }
         if geometry.nav_rail_contains(x, y) {
             return true;
+        }
+        if geometry
+            .start_app_tree_bounds
+            .is_some_and(|r| point_in_rect(&r, x, y))
+        {
+            let steps = wheel_delta as f32 / 120.0;
+            let maximum = self.start_tree_max_scroll_dip();
+            let next = (self.start_tree_scroll_target_dip
+                - steps * bicktop_core::tile_ui::WHEEL_STEP_DIP)
+                .clamp(0.0, maximum);
+            let changed = (next - self.start_tree_scroll_target_dip).abs() > 0.01;
+            self.start_tree_scroll_target_dip = next;
+            if wheel_delta % 120 != 0 || self.animation_scale() <= 0.0 {
+                self.start_tree_scroll_dip = next;
+            }
+            return changed;
         }
         if self.view_mode != ViewMode::Tiles {
             let list = self.list_geometry();

@@ -6,22 +6,24 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use bicktop_core::{
-    ContextMenuModel, DEFAULT_TILE_SCALE, DesktopTileCandidate, FolderListLayout, FolderSnapshot,
-    GridRect, GroupDragTarget, LIVE_TILE_TRANSITION_MS, ListSortMode, ListViewModel,
-    LiveTileVisual, LoadOutcome, MenuActivation, MenuCommand, MenuEntry, MenuGeometry,
-    MenuSafeTriangle, NAV_FLYOUT_PADDING_DIP, NAV_FLYOUT_ROW_GAP_DIP, NAV_PANEL_ENTER_MS,
-    NAV_PANEL_EXIT_MS, NAV_PANEL_LAYOUT_MS, NAV_POWER_ENTER_MS, NAV_RAIL_HOVER_MS,
-    NAV_RAIL_PRESS_MS, NAV_SEARCH_INPUT_HEIGHT_DIP, NAV_SEARCH_RESULT_ROW_DIP,
-    NAV_VIEW_TRANSITION_MS, PowerCommand, RailItem, RevealItem, RevealTimeline, RunMode,
-    SearchInputState, SearchResults, Settings, SettingsStore, SpatialDirection,
+    AccountCommand, ContextMenuModel, DEFAULT_TILE_SCALE, DesktopTileCandidate, FolderListLayout,
+    FolderSnapshot, GridRect, GroupDragTarget, LIVE_TILE_TRANSITION_MS, ListSortMode,
+    ListViewModel, LiveTileVisual, LoadOutcome, MenuActivation, MenuCommand, MenuEntry,
+    MenuGeometry, MenuSafeTriangle, NAV_FLYOUT_PADDING_DIP, NAV_FLYOUT_ROW_GAP_DIP,
+    NAV_PANEL_ENTER_MS, NAV_PANEL_EXIT_MS, NAV_PANEL_LAYOUT_MS, NAV_POWER_ENTER_MS,
+    NAV_RAIL_EXPANDED_WIDTH_DIP, NAV_RAIL_HOVER_MS, NAV_RAIL_PRESS_MS, NAV_RAIL_WIDTH_DIP,
+    NAV_SEARCH_INPUT_HEIGHT_DIP, NAV_SEARCH_RESULT_ROW_DIP, NAV_VIEW_TRANSITION_MS, PowerCommand,
+    RailItem, RevealItem, RevealTimeline, RunMode, START_APP_TREE_WIDTH_DIP, SearchInputState,
+    SearchResults, Settings, SettingsStore, SpatialDirection, StartAppGroup, StartAppRowKind,
     TILE_CANVAS_BOTTOM_PADDING_DIP, TILE_CANVAS_SIDE_PADDING_DIP, TILE_CANVAS_TOP_PADDING_DIP,
     TILE_COLOR_PRESETS, Tile, TileBoard, TileBoardStore, TileDefaultAction, TileLoadState,
     TileSelection, TileSize, TileSortMode, TileSourceKind, ViewMode, apply_group_drag_target,
-    build_list_view, default_action_for_kind, hit_test_placements, hover_reveal_progress,
-    live_tile_next_wake_ms, live_tile_visual, merge_desktop_tiles, move_search_selection,
-    nav_control_progress, nav_pressed_scale, resize_tiles, resolve_group_drag_target,
-    scrollbar_opacity, search_tiles, size_transition::SizeTransitionState, smooth_scroll_is_active,
-    submenu_safe_triangle, tile_press_enter_scale, unpin_tile, visible_tile_indices,
+    build_list_view, default_action_for_kind, flatten_start_app_tree, hit_test_placements,
+    hover_reveal_progress, live_tile_next_wake_ms, live_tile_visual, merge_desktop_tiles,
+    move_search_selection, nav_control_progress, nav_pressed_scale, resize_tiles,
+    resolve_group_drag_target, scrollbar_opacity, search_tiles,
+    size_transition::SizeTransitionState, smooth_scroll_is_active, submenu_safe_triangle,
+    tile_press_enter_scale, unpin_tile, visible_tile_indices,
 };
 #[cfg(test)]
 use bicktop_core::{DEFAULT_GROUP_UNITS, GROUP_COLUMN_GAP_DIP, grid_width_dip, group_column_count};
@@ -120,6 +122,7 @@ pub enum NavPanel {
     Closed,
     Search,
     Power,
+    Account,
 }
 
 impl NavPanel {
@@ -131,9 +134,9 @@ impl NavPanel {
     #[must_use]
     pub const fn button(self) -> Option<RailItem> {
         match self {
-            Self::Search => Some(RailItem::Search),
             Self::Power => Some(RailItem::Power),
-            Self::Closed => None,
+            Self::Account => Some(RailItem::Account),
+            Self::Search | Self::Closed => None,
         }
     }
 }
@@ -152,6 +155,7 @@ pub enum ShellFocusTarget {
     Rail(RailItem),
     SearchInput,
     PowerRow(usize),
+    AccountRow(usize),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -185,6 +189,11 @@ pub enum ContextMenuTarget {
     TileFolderChild {
         folder_id: String,
         child_index: usize,
+    },
+    StartTreeApp {
+        title: String,
+        target: String,
+        kind: TileSourceKind,
     },
 }
 
@@ -445,16 +454,21 @@ pub struct GridGeometry {
     pub group_gap_dip: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct UiGeometry {
     pub scale: f32,
     pub grid: GridGeometry,
     pub rail_layout: RailLayout,
     pub rail: windows::Win32::Foundation::RECT,
+    pub start_app_tree_bounds: Option<windows::Win32::Foundation::RECT>,
     pub power_button: windows::Win32::Foundation::RECT,
+    #[allow(dead_code)]
+    pub account_button: windows::Win32::Foundation::RECT,
     pub search_panel: windows::Win32::Foundation::RECT,
     pub power_menu: PowerMenuGeometry,
     pub power_panel: windows::Win32::Foundation::RECT,
+    pub account_menu: crate::ui::power_menu::AccountMenuGeometry,
+    pub account_panel: windows::Win32::Foundation::RECT,
     pub list_bounds: windows::Win32::Foundation::RECT,
     pub work_area_bottom: i32,
     pub work_area_height: i32,
@@ -595,6 +609,19 @@ pub struct App {
     pub power_selection: usize,
     pub hovered_power_row: Option<usize>,
     pub pressed_power_row: Option<usize>,
+    pub account_selection: usize,
+    pub hovered_account_row: Option<usize>,
+    pub pressed_account_row: Option<usize>,
+    pub rail_hover_dwell_ms: u32,
+    pub rail_expand_progress: f32,
+    pub rail_expanded_target: bool,
+    pub start_app_tree: Vec<StartAppGroup>,
+    pub start_tree_expanded_folders: HashSet<String>,
+    pub start_tree_scroll_dip: f32,
+    pub start_tree_scroll_target_dip: f32,
+    pub hovered_start_tree_row: Option<usize>,
+    pub pressed_start_tree_row: Option<usize>,
+    pub start_tree_service: crate::start_app_tree::StartAppTreeService,
     pub list_model: ListViewModel,
     pub installed_apps: Vec<bicktop_core::InstalledAppEntry>,
     pub list_sort_open: bool,

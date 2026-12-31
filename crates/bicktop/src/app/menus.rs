@@ -185,6 +185,30 @@ pub(super) fn build_tile_folder_child_context_menu(kind: TileSourceKind) -> Vec<
     ]
 }
 
+pub(super) fn build_start_tree_app_context_menu(
+    kind: TileSourceKind,
+    pinned: bool,
+) -> Vec<MenuEntry> {
+    vec![
+        MenuEntry::action(MenuCommand::Open, "打开", true, false),
+        MenuEntry::action(
+            MenuCommand::RunAsAdministrator,
+            "以管理员身份运行",
+            kind == TileSourceKind::Application,
+            false,
+        ),
+        MenuEntry::action(
+            MenuCommand::PinListAppToTiles,
+            "固定到磁贴",
+            !pinned,
+            pinned,
+        ),
+        MenuEntry::Separator,
+        MenuEntry::action(MenuCommand::OpenLocation, "打开文件位置", true, false),
+        MenuEntry::action(MenuCommand::CopyPath, "复制目标路径", true, false),
+    ]
+}
+
 pub(super) fn build_canvas_context_menu(view_mode: ViewMode, import_mode: bool) -> Vec<MenuEntry> {
     let new_tile = MenuEntry::submenu(
         "新建磁贴",
@@ -202,6 +226,13 @@ pub(super) fn build_canvas_context_menu(view_mode: ViewMode, import_mode: bool) 
         "切换至磁贴视图"
     };
     vec![
+        MenuEntry::action(
+            MenuCommand::OpenBackdropSettings,
+            "Bicktop 设置...",
+            true,
+            false,
+        ),
+        MenuEntry::Separator,
         new_tile,
         MenuEntry::action(MenuCommand::CreateGroup, "新建分组", true, false),
         MenuEntry::action(
@@ -220,12 +251,6 @@ pub(super) fn build_canvas_context_menu(view_mode: ViewMode, import_mode: bool) 
         MenuEntry::Separator,
         MenuEntry::action(MenuCommand::ToggleViewMode, view_label, true, false),
         MenuEntry::action(MenuCommand::ResyncDesktop, "重新同步桌面", true, false),
-        MenuEntry::action(
-            MenuCommand::OpenBackdropSettings,
-            "背景与材质设置...",
-            true,
-            false,
-        ),
         MenuEntry::Separator,
         MenuEntry::action(MenuCommand::Exit, "退出 Bicktop", true, false),
     ]

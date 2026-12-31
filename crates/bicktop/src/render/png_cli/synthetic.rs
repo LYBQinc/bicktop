@@ -426,6 +426,19 @@ fn synthetic_render_model_with_options<'a>(
         power_selection: 0,
         hovered_power_row: None,
         pressed_power_row: None,
+        account_selection: 0,
+        hovered_account_row: None,
+        pressed_account_row: None,
+        rail_expand_progress: 0.0,
+        start_app_tree: &[],
+        start_tree_expanded_folders: {
+            static EMPTY_SET: std::sync::LazyLock<std::collections::HashSet<String>> =
+                std::sync::LazyLock::new(std::collections::HashSet::new);
+            &EMPTY_SET
+        },
+        start_tree_scroll_dip: 0.0,
+        hovered_start_tree_row: None,
+        user_display_name: "Tester",
         list_model: Cow::Owned(list_model),
         list_scroll_dip: 0.0,
         hovered_list_tile: None,
@@ -530,7 +543,7 @@ pub(super) fn apply_synthetic_p3_5_scenario(
             let sys_count = sys_results.count();
             let result_count = results.result_count();
             model.nav_panel = NavPanel::Search;
-            model.hovered_rail_item = Some(RailItem::Search);
+            model.hovered_rail_item = None;
             model.nav_panel_duration_ms = bicktop_core::NAV_PANEL_ENTER_MS;
             model.nav_panel_elapsed_ms = elapsed(bicktop_core::NAV_PANEL_ENTER_MS);
             model.search_query = Cow::Owned(query.to_owned());
@@ -558,7 +571,7 @@ pub(super) fn apply_synthetic_p3_5_scenario(
             );
             let sys_count = sys_results.count();
             model.nav_panel = NavPanel::Search;
-            model.hovered_rail_item = Some(RailItem::Search);
+            model.hovered_rail_item = None;
             model.nav_panel_duration_ms = bicktop_core::NAV_PANEL_ENTER_MS;
             model.nav_panel_elapsed_ms = elapsed(bicktop_core::NAV_PANEL_ENTER_MS);
             model.search_query = Cow::Owned(query.to_owned());
@@ -599,10 +612,10 @@ pub(super) fn apply_synthetic_p3_5_scenario(
             model.selection.click(0, false, false);
         }
         PngScenario::RailHover => {
-            model.hovered_rail_item = Some(RailItem::List);
+            model.hovered_rail_item = Some(RailItem::Downloads);
             model.nav_hover_duration_ms = NAV_RAIL_HOVER_MS;
             model.nav_hover_elapsed_ms = elapsed(NAV_RAIL_HOVER_MS);
-            let rail_item = model.geometry.rail_item_rect(RailItem::List);
+            let rail_item = model.geometry.rail_item_rect(RailItem::Downloads);
             model.pointer_x =
                 ((rail_item.left + rail_item.right) / 2).min(width.saturating_sub(1) as i32);
             model.pointer_y =

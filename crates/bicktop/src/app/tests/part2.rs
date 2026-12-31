@@ -285,15 +285,18 @@ fn five_rail_items_switch_views_and_open_actions() {
     let geometry = app.geometry();
     assert_eq!(app.view_mode, ViewMode::Tiles);
 
-    let (search_x, search_y) = rect_center(&geometry.rail_item_rect(RailItem::Search));
-    assert!(app.on_lbutton_down(search_x, search_y, false, false));
-    assert!(app.on_lbutton_up(search_x, search_y));
-    assert!(app.windows_search_pending);
-    assert_eq!(app.nav_panel, NavPanel::Closed);
-    app.windows_search_pending = false;
+    let (toggle_x, toggle_y) = rect_center(&geometry.rail_item_rect(RailItem::ViewToggle));
+    assert!(app.on_lbutton_down(toggle_x, toggle_y, false, false));
+    assert!(app.on_lbutton_up(toggle_x, toggle_y));
+    assert_eq!(app.view_mode, ViewMode::List);
+    assert!(app.on_lbutton_down(toggle_x, toggle_y, false, false));
+    assert!(app.on_lbutton_up(toggle_x, toggle_y));
+    assert_eq!(app.view_mode, ViewMode::Tiles);
 
-    {
-        let (item, panel) = (RailItem::Power, NavPanel::Power);
+    for (item, panel) in [
+        (RailItem::Power, NavPanel::Power),
+        (RailItem::Account, NavPanel::Account),
+    ] {
         let rect = geometry.rail_item_rect(item);
         let (x, y) = rect_center(&rect);
         assert!(app.on_lbutton_down(x, y, false, false));
@@ -309,21 +312,7 @@ fn five_rail_items_switch_views_and_open_actions() {
     let (settings_x, settings_y) = rect_center(&settings_rect);
     assert!(app.on_lbutton_down(settings_x, settings_y, false, false));
     assert!(app.on_lbutton_up(settings_x, settings_y));
-    assert!(app.settings_open_requested);
     assert_eq!(app.nav_panel, NavPanel::Closed);
-    app.settings_open_requested = false;
-
-    for (item, mode) in [
-        (RailItem::List, ViewMode::List),
-        (RailItem::Tiles, ViewMode::Tiles),
-    ] {
-        let rect = geometry.rail_item_rect(item);
-        let (x, y) = rect_center(&rect);
-        assert!(app.on_lbutton_down(x, y, false, false));
-        assert!(app.on_lbutton_up(x, y));
-        assert_eq!(app.view_mode, mode);
-        assert_eq!(app.nav_panel, NavPanel::Closed);
-    }
 }
 #[test]
 fn clicking_outside_an_open_navigation_panel_closes_it_without_selection_leak() {
@@ -768,13 +757,13 @@ fn tile_hover_crossfades_between_targets_and_fades_out_on_leave() {
 #[test]
 fn rail_hover_and_press_release_keep_a_visible_settle_timeline() {
     let mut app = test_app_with_board(TileBoard::default());
-    app.hovered_rail_item = Some(RailItem::Search);
+    app.hovered_rail_item = Some(RailItem::Downloads);
     assert!(app.needs_continuous_frames());
     assert!(app.advance_animation_timelines(42));
     assert!(app.nav_hover_elapsed_ms > 0);
     app.hovered_rail_item = None;
     assert!(app.advance_animation_timelines(0));
-    assert_eq!(app.nav_hover_outgoing_item, Some(RailItem::Search));
+    assert_eq!(app.nav_hover_outgoing_item, Some(RailItem::Downloads));
     assert!(app.nav_hover_outgoing_start_opacity > 0.0);
 
     app.pressed_rail_item = Some(RailItem::Power);

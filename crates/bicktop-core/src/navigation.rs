@@ -1,7 +1,11 @@
-//! Pure shell navigation, rail geometry, search-input, and power policy.
+//! Pure shell navigation, rail geometry, search-input, power, and account policy.
 
+use crate::run_mode::LeftRailConfig;
 use crate::tile_board::TileSourceKind;
 use crate::tile_style::{NAV_BUTTON_SIZE_DIP, NAV_RAIL_WIDTH_DIP};
+
+pub const NAV_RAIL_EXPANDED_WIDTH_DIP: f32 = 220.0;
+pub const START_APP_TREE_WIDTH_DIP: f32 = 252.0;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ViewMode {
@@ -30,48 +34,124 @@ impl ViewMode {
     }
 }
 
-/// The exactly five rail actions in visual top-to-bottom order.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Left rail actions matching Win10 Start Menu order.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum RailItem {
-    Tiles,
-    List,
-    Search,
+    ViewToggle,
+    Account,
+    Explorer,
+    Documents,
+    Downloads,
+    Music,
+    Pictures,
+    Videos,
+    Network,
+    PersonalFolder,
     Settings,
     Power,
 }
 
 impl RailItem {
-    pub const ALL: [Self; 5] = [
-        Self::Tiles,
-        Self::List,
-        Self::Search,
+    pub const ALL: [Self; 12] = [
+        Self::ViewToggle,
+        Self::Account,
+        Self::Explorer,
+        Self::Documents,
+        Self::Downloads,
+        Self::Music,
+        Self::Pictures,
+        Self::Videos,
+        Self::Network,
+        Self::PersonalFolder,
         Self::Settings,
         Self::Power,
     ];
 
+    /// Ordered visible items according to the user's `LeftRailConfig`.
+    #[must_use]
+    pub fn visible_items(cfg: &LeftRailConfig) -> Vec<Self> {
+        let mut out = Vec::with_capacity(12);
+        out.push(Self::ViewToggle);
+        if cfg.show_account {
+            out.push(Self::Account);
+        }
+        if cfg.show_explorer {
+            out.push(Self::Explorer);
+        }
+        if cfg.show_documents {
+            out.push(Self::Documents);
+        }
+        if cfg.show_downloads {
+            out.push(Self::Downloads);
+        }
+        if cfg.show_music {
+            out.push(Self::Music);
+        }
+        if cfg.show_pictures {
+            out.push(Self::Pictures);
+        }
+        if cfg.show_videos {
+            out.push(Self::Videos);
+        }
+        if cfg.show_network {
+            out.push(Self::Network);
+        }
+        if cfg.show_personal_folder {
+            out.push(Self::PersonalFolder);
+        }
+        if cfg.show_settings {
+            out.push(Self::Settings);
+        }
+        out.push(Self::Power);
+        out
+    }
+
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Tiles => "磁贴视图",
-            Self::List => "列表视图",
-            Self::Search => "搜索",
+            Self::ViewToggle => "开始",
+            Self::Account => "账户",
+            Self::Explorer => "文件资源管理器",
+            Self::Documents => "文档",
+            Self::Downloads => "下载",
+            Self::Music => "音乐",
+            Self::Pictures => "图片",
+            Self::Videos => "视频",
+            Self::Network => "网络",
+            Self::PersonalFolder => "个人文件夹",
             Self::Settings => "设置",
             Self::Power => "电源",
         }
     }
 
     #[must_use]
+    pub fn label_for(self, view_mode: ViewMode, user_name: &str) -> String {
+        match self {
+            Self::ViewToggle => match view_mode {
+                ViewMode::Tiles => "列表视图".to_owned(),
+                ViewMode::List => "磁贴视图".to_owned(),
+            },
+            Self::Account => {
+                let trimmed = user_name.trim();
+                if trimmed.is_empty() {
+                    "账户".to_owned()
+                } else {
+                    trimmed.to_owned()
+                }
+            }
+            other => other.label().to_owned(),
+        }
+    }
+
+    #[must_use]
     pub const fn is_top(self) -> bool {
-        matches!(self, Self::Tiles | Self::List)
+        matches!(self, Self::ViewToggle)
     }
 
     #[must_use]
     pub const fn view_mode(self) -> Option<ViewMode> {
-        match self {
-            Self::Tiles => Some(ViewMode::Tiles),
-            Self::List => Some(ViewMode::List),
-            Self::Search | Self::Settings | Self::Power => None,
-        }
+        let _ = self;
+        None
     }
 }
 
@@ -84,28 +164,62 @@ pub struct RailRect {
     pub height_dip: f32,
 }
 
-/// Shared rail geometry used by rendering and hit testing.
+/// Computes all visible rail button rects for the given `LeftRailConfig`,
+/// window height, and animated rail width.
+#[must_use]
+pub fn rail_item_rects_for_config(
+    cfg: &LeftRailConfig,
+    window_height_dip: f32,
+    rail_width_dip: f32,
+) -> Vec<(RailItem, RailRect)> {
+    let height = window_height_dip.max(0.0);
+    let width = rail_width_dip.max(NAV_RAIL_WIDTH_DIP);
+    let visible = RailItem::visible_items(cfg);
+    let bottom_items: Vec<RailItem> = visible.iter().copied().filter(|i| !i.is_top()).collect();
+    let bottom_count = bottom_items.len();
+
+    let mut out = Vec::with_capacity(visible.len());
+    out.push((
+        RailItem::ViewToggle,
+        RailRect {
+            x_dip: 0.0,
+            y_dip: 0.0,
+            width_dip: width,
+            height_dip: NAV_BUTTON_SIZE_DIP,
+        },
+    ));
+    for (idx, item) in bottom_items.into_iter().enumerate() {
+        let from_bottom = bottom_count - idx;
+        let y_dip = (height - from_bottom as f32 * NAV_BUTTON_SIZE_DIP).max(NAV_BUTTON_SIZE_DIP);
+        out.push((
+            item,
+            RailRect {
+                x_dip: 0.0,
+                y_dip,
+                width_dip: width,
+                height_dip: NAV_BUTTON_SIZE_DIP,
+            },
+        ));
+    }
+    out
+}
+
+/// Shared rail geometry using the default `LeftRailConfig` and collapsed width.
 #[must_use]
 pub fn rail_item_rect(item: RailItem, window_height_dip: f32) -> RailRect {
-    let height = window_height_dip.max(0.0);
-    let index_in_group = match item {
-        RailItem::Tiles => 0.0,
-        RailItem::List => 1.0,
-        RailItem::Power => 0.0,
-        RailItem::Settings => 1.0,
-        RailItem::Search => 2.0,
-    };
-    let y_dip = if item.is_top() {
-        index_in_group * NAV_BUTTON_SIZE_DIP
-    } else {
-        (height - (index_in_group + 1.0) * NAV_BUTTON_SIZE_DIP).max(0.0)
-    };
-    RailRect {
+    rail_item_rects_for_config(
+        &LeftRailConfig::default(),
+        window_height_dip,
+        NAV_RAIL_WIDTH_DIP,
+    )
+    .into_iter()
+    .find_map(|(k, r)| (k == item).then_some(r))
+    .unwrap_or(RailRect {
         x_dip: 0.0,
-        y_dip,
+        y_dip: 0.0,
         width_dip: NAV_RAIL_WIDTH_DIP,
         height_dip: NAV_BUTTON_SIZE_DIP,
-    }
+    })
 }
 
 /// The one-level shell opens folder targets in Windows Explorer and lets the
@@ -222,17 +336,19 @@ pub fn move_search_selection(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PowerCommand {
     Sleep,
+    Hibernate,
     Shutdown,
     Restart,
 }
 
 impl PowerCommand {
-    pub const ALL: [Self; 3] = [Self::Sleep, Self::Shutdown, Self::Restart];
+    pub const ALL: [Self; 4] = [Self::Sleep, Self::Hibernate, Self::Shutdown, Self::Restart];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Sleep => "睡眠",
+            Self::Hibernate => "休眠",
             Self::Shutdown => "关机",
             Self::Restart => "重启",
         }
@@ -242,8 +358,38 @@ impl PowerCommand {
     pub const fn action_name(self) -> &'static str {
         match self {
             Self::Sleep => "sleep",
+            Self::Hibernate => "hibernate",
             Self::Shutdown => "shutdown",
             Self::Restart => "restart",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccountCommand {
+    ChangeAccountSettings,
+    Lock,
+    SignOut,
+}
+
+impl AccountCommand {
+    pub const ALL: [Self; 3] = [Self::ChangeAccountSettings, Self::Lock, Self::SignOut];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ChangeAccountSettings => "更改帐户设置",
+            Self::Lock => "锁定",
+            Self::SignOut => "注销",
+        }
+    }
+
+    #[must_use]
+    pub const fn action_name(self) -> &'static str {
+        match self {
+            Self::ChangeAccountSettings => "account-settings",
+            Self::Lock => "lock",
+            Self::SignOut => "sign-out",
         }
     }
 }
@@ -270,34 +416,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rail_has_exactly_five_items_in_required_order() {
+    fn default_rail_shows_single_top_toggle_and_win10_bottom_items() {
+        let cfg = LeftRailConfig::default();
+        let items = RailItem::visible_items(&cfg);
         assert_eq!(
-            RailItem::ALL.map(RailItem::label),
-            ["磁贴视图", "列表视图", "搜索", "设置", "电源"]
+            items,
+            vec![
+                RailItem::ViewToggle,
+                RailItem::Account,
+                RailItem::Downloads,
+                RailItem::Settings,
+                RailItem::Power,
+            ]
         );
-        assert!(RailItem::Tiles.is_top());
-        assert!(RailItem::List.is_top());
-        assert!(!RailItem::Search.is_top());
-        assert_eq!(RailItem::Tiles.view_mode(), Some(ViewMode::Tiles));
-        assert_eq!(RailItem::List.view_mode(), Some(ViewMode::List));
+        assert!(RailItem::ViewToggle.is_top());
+        assert!(!RailItem::Power.is_top());
+        assert_eq!(
+            RailItem::ViewToggle.label_for(ViewMode::Tiles, "Tester"),
+            "列表视图"
+        );
+        assert_eq!(
+            RailItem::ViewToggle.label_for(ViewMode::List, "Tester"),
+            "磁贴视图"
+        );
+        assert_eq!(
+            RailItem::Account.label_for(ViewMode::Tiles, "Tester"),
+            "Tester"
+        );
     }
 
     #[test]
     fn rail_bottom_items_sit_at_the_bottom_in_visual_order() {
         let height = 720.0;
-        let search = rail_item_rect(RailItem::Search, height);
+        let account = rail_item_rect(RailItem::Account, height);
+        let downloads = rail_item_rect(RailItem::Downloads, height);
         let settings = rail_item_rect(RailItem::Settings, height);
         let power = rail_item_rect(RailItem::Power, height);
-        assert_eq!(search.y_dip, height - 144.0);
+        assert_eq!(account.y_dip, height - 192.0);
+        assert_eq!(downloads.y_dip, height - 144.0);
         assert_eq!(settings.y_dip, height - 96.0);
         assert_eq!(power.y_dip, height - 48.0);
-        assert!(search.y_dip < settings.y_dip && settings.y_dip < power.y_dip);
-        assert_eq!(search.width_dip, 48.0);
-        assert_eq!(search.height_dip, 48.0);
+        assert!(account.y_dip < downloads.y_dip);
+        assert!(downloads.y_dip < settings.y_dip);
+        assert!(settings.y_dip < power.y_dip);
     }
 
     #[test]
-    fn power_selection_is_pure_and_never_executes_in_tests() {
+    fn power_and_account_commands_match_win10_labels() {
         assert_eq!(
             select_power_command(PowerCommand::Sleep, false),
             PowerDispatch::SuppressedForTests(PowerCommand::Sleep)
@@ -308,7 +473,11 @@ mod tests {
         );
         assert_eq!(
             PowerCommand::ALL.map(PowerCommand::label),
-            ["睡眠", "关机", "重启"]
+            ["睡眠", "休眠", "关机", "重启"]
+        );
+        assert_eq!(
+            AccountCommand::ALL.map(AccountCommand::label),
+            ["更改帐户设置", "锁定", "注销"]
         );
     }
 

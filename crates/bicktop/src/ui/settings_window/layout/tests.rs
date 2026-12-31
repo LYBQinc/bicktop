@@ -69,7 +69,16 @@ fn eight_settings_pages_never_overlap_across_sizes_and_dpis() {
 }
 
 fn backdrop(settings: Settings) -> SettingsLayout {
-    SettingsLayout::new_with_settings(SettingsPage::Theme, 1280, 900, 1.0, 0.0, &settings)
+    SettingsLayout::new_with_state(
+        SettingsPage::Theme,
+        1280,
+        900,
+        1.0,
+        0.0,
+        &settings,
+        "",
+        u64::MAX,
+    )
 }
 
 #[test]
@@ -225,13 +234,15 @@ fn cross_page_settings_search_matches_chinese_english_and_initials() {
     assert!(!search_settings("portable").is_empty());
     assert!(!search_settings("ct").is_empty());
     assert!(search_settings("   ").is_empty());
-    let list = SettingsLayout::new_with_settings(
+    let list = SettingsLayout::new_with_state(
         SettingsPage::ConfigAndSync,
         920,
         640,
         1.0,
         0.0,
         &Settings::default(),
+        "",
+        u64::MAX,
     );
     assert!(
         list.control(SettingsControlId::ConfigStorage(
@@ -296,15 +307,18 @@ fn liquid_tile_glass_pages_have_unique_control_ids() {
         ..Settings::default()
     };
     for page in SettingsPage::ALL {
-        let layout = SettingsLayout::new_with_state(page, 1280, 900, 1.0, 0.0, &settings, "", 0);
-        assert_no_overlap(&layout);
-        for (i, control) in layout.controls.iter().enumerate() {
-            for other in layout.controls.iter().skip(i + 1) {
-                assert_ne!(
-                    control.id, other.id,
-                    "duplicate control {:?} on page {:?}",
-                    control.id, page
-                );
+        for expanded in [0_u64, u64::MAX] {
+            let layout =
+                SettingsLayout::new_with_state(page, 1280, 900, 1.0, 0.0, &settings, "", expanded);
+            assert_no_overlap(&layout);
+            for (i, control) in layout.controls.iter().enumerate() {
+                for other in layout.controls.iter().skip(i + 1) {
+                    assert_ne!(
+                        control.id, other.id,
+                        "duplicate control {:?} on page {:?} (expanded={expanded})",
+                        control.id, page
+                    );
+                }
             }
         }
     }

@@ -38,7 +38,7 @@ impl App {
             || self.hovered_rail_item.is_some()
             || self.pressed_rail_item.is_some();
         if open_panel.is_open() {
-            let duration = self.scaled_animation_duration(NAV_PANEL_EXIT_MS);
+            let duration = self.scaled_ui_duration(NAV_PANEL_EXIT_MS);
             if duration > 0 {
                 self.closing_nav_panel = Some(open_panel);
                 self.nav_panel_elapsed_ms = 0;
@@ -120,7 +120,7 @@ impl App {
         self.closing_nav_panel = None;
         self.nav_panel = panel;
         self.nav_panel_elapsed_ms = 0;
-        self.nav_panel_duration_ms = self.scaled_animation_duration(match panel {
+        self.nav_panel_duration_ms = self.scaled_ui_duration(match panel {
             NavPanel::Search => NAV_PANEL_ENTER_MS,
             NavPanel::Power => NAV_POWER_ENTER_MS,
             NavPanel::Closed => 0,
@@ -163,7 +163,7 @@ impl App {
             } else {
                 1.0
             };
-        let duration = self.scaled_animation_duration(NAV_VIEW_TRANSITION_MS);
+        let duration = self.scaled_view_switch_duration(NAV_VIEW_TRANSITION_MS);
         self.previous_view = (duration > 0).then_some(self.view_mode);
         self.view_mode = mode;
         self.view_transition_elapsed_ms = 0;

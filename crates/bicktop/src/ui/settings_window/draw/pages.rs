@@ -19,7 +19,8 @@ pub(super) fn draw_controls(
     layout: &SettingsLayout,
     settings: &Settings,
     accent_rgb: [u8; 3],
-    collapsed_sections: u32,
+    collapsed_sections: u64,
+    recording_hotkey: bool,
     hovered: Option<SettingsControlId>,
     pressed: Option<SettingsControlId>,
     editing_slider: Option<(SettingsControlId, &str)>,
@@ -34,6 +35,8 @@ pub(super) fn draw_controls(
             layout,
             settings,
             accent_rgb,
+            collapsed_sections,
+            recording_hotkey,
             hovered,
             pressed,
             editing_slider,
@@ -66,31 +69,54 @@ pub(super) fn draw_controls(
             layout,
             settings,
             accent_rgb,
+            collapsed_sections,
             hovered,
             pressed,
             editing_slider,
         ),
-        SettingsPage::ListView => {
-            draw_list(draw, text, layout, settings, accent_rgb, hovered, pressed)
-        }
+        SettingsPage::ListView => draw_list(
+            draw,
+            text,
+            layout,
+            settings,
+            accent_rgb,
+            collapsed_sections,
+            hovered,
+            pressed,
+        ),
         SettingsPage::ConfigAndSync => draw_config_and_sync(
             draw,
             text,
             layout,
             settings,
             accent_rgb,
+            collapsed_sections,
             hovered,
             pressed,
             presets,
             preset_name_draft,
             preset_name_focused,
         ),
-        SettingsPage::TaskbarHost => {
-            draw_taskbar_host(draw, text, layout, settings, accent_rgb, hovered, pressed)
-        }
-        SettingsPage::About => {
-            draw_about(draw, text, layout, settings, accent_rgb, hovered, pressed)
-        }
+        SettingsPage::TaskbarHost => draw_taskbar_host(
+            draw,
+            text,
+            layout,
+            settings,
+            accent_rgb,
+            collapsed_sections,
+            hovered,
+            pressed,
+        ),
+        SettingsPage::About => draw_about(
+            draw,
+            text,
+            layout,
+            settings,
+            accent_rgb,
+            collapsed_sections,
+            hovered,
+            pressed,
+        ),
     }
 }
 
@@ -101,202 +127,302 @@ fn draw_theme(
     layout: &SettingsLayout,
     settings: &Settings,
     accent_rgb: [u8; 3],
-    collapsed_sections: u32,
+    expanded_sections: u64,
     hovered: Option<SettingsControlId>,
     pressed: Option<SettingsControlId>,
     editing: Option<(SettingsControlId, &str)>,
 ) {
-    switch_ctrl(
-        draw,
-        layout,
-        SettingsControlId::FollowSystemSwitch,
-        settings.follow_system_theme,
-        hovered,
-        pressed,
-        accent_rgb,
-    );
-    draw_swatches(
+    use crate::ui::settings_window::layout::SettingsSectionId;
+    if super::liquid_glass::draw_section_header(
         draw,
         text,
         layout,
-        &SETTINGS_THEME_COLOR_PRESETS,
-        settings.theme_color.channels(),
-        SettingsControlId::Swatch,
-        ColorPickerTarget::Theme,
+        SettingsSectionId::ThemeAccent,
+        expanded_sections,
         hovered,
         pressed,
         accent_rgb,
-    );
-    let desktop = settings.run_mode == bicktop_core::RunMode::Desktop;
-    if !desktop {
-        for effect in BackgroundEffect::ALL {
-            choice(
-                draw,
-                text,
-                layout,
-                settings.background_effect == effect,
-                SettingsControlId::BackgroundEffect(effect),
-                effect.label(),
-                hovered,
-                pressed,
-                accent_rgb,
-            );
-        }
+    ) {
+        switch_ctrl(
+            draw,
+            layout,
+            SettingsControlId::FollowSystemSwitch,
+            settings.follow_system_theme,
+            hovered,
+            pressed,
+            accent_rgb,
+        );
+        draw_swatches(
+            draw,
+            text,
+            layout,
+            &SETTINGS_THEME_COLOR_PRESETS,
+            settings.theme_color.channels(),
+            SettingsControlId::Swatch,
+            ColorPickerTarget::Theme,
+            hovered,
+            pressed,
+            accent_rgb,
+        );
     }
-    let effect = if desktop {
-        BackgroundEffect::Custom
-    } else {
-        settings.background_effect
-    };
-    draw_slider(
+
+    if super::liquid_glass::draw_section_header(
         draw,
         text,
         layout,
-        SettingsControlId::PanelRadiusSlider,
-        settings.panel_radius_dip,
-        PANEL_RADIUS_LIMITS,
-        &format!("{} px", settings.panel_radius_dip.round() as i32),
+        SettingsSectionId::ThemeBackdrop,
+        expanded_sections,
         hovered,
         pressed,
         accent_rgb,
-        editing,
-    );
-    match effect {
-        BackgroundEffect::Custom => {
-            for source in BackgroundSource::ALL {
+    ) {
+        let desktop = settings.run_mode == bicktop_core::RunMode::Desktop;
+        if !desktop {
+            for effect in BackgroundEffect::ALL {
                 choice(
                     draw,
                     text,
                     layout,
-                    settings.background_source == source,
-                    SettingsControlId::BackgroundSource(source),
-                    source.label(),
+                    settings.background_effect == effect,
+                    SettingsControlId::BackgroundEffect(effect),
+                    effect.label(),
                     hovered,
                     pressed,
                     accent_rgb,
                 );
             }
-            if settings.background_source == BackgroundSource::Image {
-                button_ctrl(
-                    draw,
-                    text,
-                    layout,
-                    SettingsControlId::ChooseBackgroundImage,
-                    "选择图片...",
-                    false,
-                    hovered,
-                    pressed,
-                    accent_rgb,
-                );
-                for fit in BackgroundFit::ALL {
+        }
+        let effect = if desktop {
+            BackgroundEffect::Custom
+        } else {
+            settings.background_effect
+        };
+        draw_slider(
+            draw,
+            text,
+            layout,
+            SettingsControlId::PanelRadiusSlider,
+            settings.panel_radius_dip,
+            PANEL_RADIUS_LIMITS,
+            &format!("{} px", settings.panel_radius_dip.round() as i32),
+            hovered,
+            pressed,
+            accent_rgb,
+            editing,
+        );
+        match effect {
+            BackgroundEffect::Custom => {
+                for source in BackgroundSource::ALL {
                     choice(
                         draw,
                         text,
                         layout,
-                        settings.background_fit == fit,
-                        SettingsControlId::BackgroundFit(fit),
-                        fit.label(),
+                        settings.background_source == source,
+                        SettingsControlId::BackgroundSource(source),
+                        source.label(),
                         hovered,
                         pressed,
                         accent_rgb,
                     );
                 }
-            } else if settings.background_source == BackgroundSource::Solid {
-                draw_swatches(
-                    draw,
-                    text,
-                    layout,
-                    &SETTINGS_BACKGROUND_COLOR_PRESETS,
-                    settings.background_solid_color.channels(),
-                    SettingsControlId::BackgroundSolidSwatch,
-                    ColorPickerTarget::BackgroundSolid,
-                    hovered,
-                    pressed,
-                    accent_rgb,
-                );
+                if settings.background_source == BackgroundSource::Image {
+                    button_ctrl(
+                        draw,
+                        text,
+                        layout,
+                        SettingsControlId::ChooseBackgroundImage,
+                        "选择图片...",
+                        false,
+                        hovered,
+                        pressed,
+                        accent_rgb,
+                    );
+                    for fit in BackgroundFit::ALL {
+                        choice(
+                            draw,
+                            text,
+                            layout,
+                            settings.background_fit == fit,
+                            SettingsControlId::BackgroundFit(fit),
+                            fit.label(),
+                            hovered,
+                            pressed,
+                            accent_rgb,
+                        );
+                    }
+                } else if settings.background_source == BackgroundSource::Solid {
+                    draw_swatches(
+                        draw,
+                        text,
+                        layout,
+                        &SETTINGS_BACKGROUND_COLOR_PRESETS,
+                        settings.background_solid_color.channels(),
+                        SettingsControlId::BackgroundSolidSwatch,
+                        ColorPickerTarget::BackgroundSolid,
+                        hovered,
+                        pressed,
+                        accent_rgb,
+                    );
+                }
+                if settings.background_source != BackgroundSource::Solid {
+                    let dim = (-settings.wallpaper_brightness).clamp(0.0, 1.0);
+                    draw_slider(
+                        draw,
+                        text,
+                        layout,
+                        SettingsControlId::BrightnessSlider,
+                        dim,
+                        (0.0, 1.0),
+                        &format!("{}%", (dim * 100.0).round() as i32),
+                        hovered,
+                        pressed,
+                        accent_rgb,
+                        editing,
+                    );
+                }
             }
-            if settings.background_source != BackgroundSource::Solid {
-                let dim = (-settings.wallpaper_brightness).clamp(0.0, 1.0);
+            BackgroundEffect::Acrylic => {
                 draw_slider(
                     draw,
                     text,
                     layout,
-                    SettingsControlId::BrightnessSlider,
-                    dim,
-                    (0.0, 1.0),
-                    &format!("{}%", (dim * 100.0).round() as i32),
+                    SettingsControlId::TransparencySlider,
+                    settings.background_transparency,
+                    BACKGROUND_TRANSPARENCY_LIMITS,
+                    &format!(
+                        "{}%",
+                        (settings.background_transparency * 100.0).round() as i32
+                    ),
                     hovered,
                     pressed,
                     accent_rgb,
                     editing,
                 );
+                draw_slider(
+                    draw,
+                    text,
+                    layout,
+                    SettingsControlId::BlurSlider,
+                    settings.blur_sigma,
+                    BLUR_SIGMA_LIMITS,
+                    &format!("{} px", settings.blur_sigma.round() as i32),
+                    hovered,
+                    pressed,
+                    accent_rgb,
+                    editing,
+                );
+                draw_swatches(
+                    draw,
+                    text,
+                    layout,
+                    &SETTINGS_TINT_COLOR_PRESETS,
+                    settings.tint_color.channels(),
+                    SettingsControlId::TintSwatch,
+                    ColorPickerTarget::Tint,
+                    hovered,
+                    pressed,
+                    accent_rgb,
+                );
+            }
+            BackgroundEffect::Liquid => {
+                super::liquid_glass::draw_liquid_backdrop_controls(
+                    draw, text, layout, settings, accent_rgb, hovered, pressed, editing,
+                );
             }
         }
-        BackgroundEffect::Acrylic => {
-            draw_slider(
+        for level in WindowShadowLevel::ALL {
+            choice(
                 draw,
                 text,
                 layout,
-                SettingsControlId::TransparencySlider,
-                settings.background_transparency,
-                BACKGROUND_TRANSPARENCY_LIMITS,
-                &format!(
-                    "{}%",
-                    (settings.background_transparency * 100.0).round() as i32
-                ),
+                settings.window_shadow == level,
+                SettingsControlId::WindowShadow(level),
+                level.label(),
                 hovered,
                 pressed,
                 accent_rgb,
-                editing,
-            );
-            draw_slider(
-                draw,
-                text,
-                layout,
-                SettingsControlId::BlurSlider,
-                settings.blur_sigma,
-                BLUR_SIGMA_LIMITS,
-                &format!("{} px", settings.blur_sigma.round() as i32),
-                hovered,
-                pressed,
-                accent_rgb,
-                editing,
-            );
-            draw_swatches(
-                draw,
-                text,
-                layout,
-                &SETTINGS_TINT_COLOR_PRESETS,
-                settings.tint_color.channels(),
-                SettingsControlId::TintSwatch,
-                ColorPickerTarget::Tint,
-                hovered,
-                pressed,
-                accent_rgb,
-            );
-        }
-        BackgroundEffect::Liquid => {
-            super::liquid_glass::draw_liquid_theme_sections(
-                draw,
-                text,
-                layout,
-                settings,
-                accent_rgb,
-                collapsed_sections,
-                hovered,
-                pressed,
-                editing,
             );
         }
     }
-    for level in WindowShadowLevel::ALL {
+
+    if super::liquid_glass::draw_section_header(
+        draw,
+        text,
+        layout,
+        SettingsSectionId::ThemeTiles,
+        expanded_sections,
+        hovered,
+        pressed,
+        accent_rgb,
+    ) {
         choice(
             draw,
             text,
             layout,
-            settings.window_shadow == level,
-            SettingsControlId::WindowShadow(level),
-            level.label(),
+            !settings.tile_liquid_glass,
+            SettingsControlId::TileTheme(false),
+            "亚克力磁贴",
+            hovered,
+            pressed,
+            accent_rgb,
+        );
+        choice(
+            draw,
+            text,
+            layout,
+            settings.tile_liquid_glass,
+            SettingsControlId::TileTheme(true),
+            "液态玻璃磁贴",
+            hovered,
+            pressed,
+            accent_rgb,
+        );
+        if !settings.tile_liquid_glass {
+            draw_slider(
+                draw,
+                text,
+                layout,
+                SettingsControlId::TileOpacitySlider,
+                settings.tile_opacity,
+                TILE_OPACITY_LIMITS,
+                &format!("{}%", (settings.tile_opacity * 100.0).round() as i32),
+                hovered,
+                pressed,
+                accent_rgb,
+                editing,
+            );
+            draw_slider(
+                draw,
+                text,
+                layout,
+                SettingsControlId::CornerSlider,
+                settings.tile_corner_radius_dip,
+                TILE_CORNER_RADIUS_LIMITS,
+                &format!("{} px", settings.tile_corner_radius_dip.round() as i32),
+                hovered,
+                pressed,
+                accent_rgb,
+                editing,
+            );
+        } else {
+            super::liquid_glass::draw_tile_liquid_controls(
+                draw, text, layout, settings, accent_rgb, hovered, pressed, editing,
+            );
+        }
+        switch_ctrl(
+            draw,
+            layout,
+            SettingsControlId::ShowTileLabelsSwitch,
+            settings.show_tile_labels,
+            hovered,
+            pressed,
+            accent_rgb,
+        );
+        switch_ctrl(
+            draw,
+            layout,
+            SettingsControlId::AutoContrastSwitch,
+            settings.auto_contrast,
             hovered,
             pressed,
             accent_rgb,
@@ -311,158 +437,147 @@ fn draw_tiles(
     layout: &SettingsLayout,
     settings: &Settings,
     accent_rgb: [u8; 3],
-    collapsed_sections: u32,
+    expanded_sections: u64,
     hovered: Option<SettingsControlId>,
     pressed: Option<SettingsControlId>,
     editing: Option<(SettingsControlId, &str)>,
 ) {
-    draw_slider(
+    use crate::ui::settings_window::layout::SettingsSectionId;
+    if super::liquid_glass::draw_section_header(
         draw,
         text,
         layout,
-        SettingsControlId::TileScaleSlider,
-        settings.tile_scale,
-        TILE_SCALE_LIMITS,
-        &format!("{:.2}x", settings.tile_scale),
+        SettingsSectionId::TilesGrid,
+        expanded_sections,
         hovered,
         pressed,
         accent_rgb,
-        editing,
-    );
-    draw_slider(
-        draw,
-        text,
-        layout,
-        SettingsControlId::IconScaleSlider,
-        settings.icon_scale,
-        bicktop_core::ICON_SCALE_LIMITS,
-        &format!("{}%", (settings.icon_scale * 100.0).round() as i32),
-        hovered,
-        pressed,
-        accent_rgb,
-        editing,
-    );
-    draw_slider(
-        draw,
-        text,
-        layout,
-        SettingsControlId::TileGapSlider,
-        settings.tile_gap_dip,
-        TILE_GAP_LIMITS,
-        &format!("{} px", settings.tile_gap_dip.round() as i32),
-        hovered,
-        pressed,
-        accent_rgb,
-        editing,
-    );
-    draw_slider(
-        draw,
-        text,
-        layout,
-        SettingsControlId::GroupUnitsSlider,
-        f32::from(settings.group_units),
-        (f32::from(GROUP_UNITS_MIN), f32::from(GROUP_UNITS_MAX)),
-        &format!("{} 列", settings.group_units),
-        hovered,
-        pressed,
-        accent_rgb,
-        editing,
-    );
-    draw_slider(
-        draw,
-        text,
-        layout,
-        SettingsControlId::GroupGapSlider,
-        settings.group_gap_dip,
-        GROUP_GAP_LIMITS,
-        &format!("{} px", settings.group_gap_dip.round() as i32),
-        hovered,
-        pressed,
-        accent_rgb,
-        editing,
-    );
-    draw_slider(
-        draw,
-        text,
-        layout,
-        SettingsControlId::CornerSlider,
-        settings.tile_corner_radius_dip,
-        TILE_CORNER_RADIUS_LIMITS,
-        &format!("{} px", settings.tile_corner_radius_dip.round() as i32),
-        hovered,
-        pressed,
-        accent_rgb,
-        editing,
-    );
-    draw_slider(
-        draw,
-        text,
-        layout,
-        SettingsControlId::TileOpacitySlider,
-        settings.tile_opacity,
-        TILE_OPACITY_LIMITS,
-        &format!("{}%", (settings.tile_opacity * 100.0).round() as i32),
-        hovered,
-        pressed,
-        accent_rgb,
-        editing,
-    );
-    switch_ctrl(
-        draw,
-        layout,
-        SettingsControlId::TileDragAvoidanceSwitch,
-        settings.tile_drag_avoidance,
-        hovered,
-        pressed,
-        accent_rgb,
-    );
-    super::liquid_glass::draw_tile_glass_section(
-        draw,
-        text,
-        layout,
-        settings,
-        accent_rgb,
-        collapsed_sections,
-        false,
-        hovered,
-        pressed,
-        editing,
-    );
-    switch_ctrl(
-        draw,
-        layout,
-        SettingsControlId::ShowTileLabelsSwitch,
-        settings.show_tile_labels,
-        hovered,
-        pressed,
-        accent_rgb,
-    );
-    switch_ctrl(
-        draw,
-        layout,
-        SettingsControlId::AutoContrastSwitch,
-        settings.auto_contrast,
-        hovered,
-        pressed,
-        accent_rgb,
-    );
-    for size in [
-        TileSize::Small,
-        TileSize::Medium,
-        TileSize::Wide,
-        TileSize::Large,
-    ] {
-        button_ctrl(
+    ) {
+        draw_slider(
             draw,
             text,
             layout,
-            SettingsControlId::DefaultTileSize(size),
-            size.label(),
-            settings.default_tile_size == size,
+            SettingsControlId::TileScaleSlider,
+            settings.tile_scale,
+            TILE_SCALE_LIMITS,
+            &format!("{:.2}x", settings.tile_scale),
+            hovered,
+            pressed,
+            accent_rgb,
+            editing,
+        );
+        draw_slider(
+            draw,
+            text,
+            layout,
+            SettingsControlId::IconScaleSlider,
+            settings.icon_scale,
+            bicktop_core::ICON_SCALE_LIMITS,
+            &format!("{}%", (settings.icon_scale * 100.0).round() as i32),
+            hovered,
+            pressed,
+            accent_rgb,
+            editing,
+        );
+        draw_slider(
+            draw,
+            text,
+            layout,
+            SettingsControlId::TileGapSlider,
+            settings.tile_gap_dip,
+            TILE_GAP_LIMITS,
+            &format!("{} px", settings.tile_gap_dip.round() as i32),
+            hovered,
+            pressed,
+            accent_rgb,
+            editing,
+        );
+        draw_slider(
+            draw,
+            text,
+            layout,
+            SettingsControlId::GroupUnitsSlider,
+            f32::from(settings.group_units),
+            (f32::from(GROUP_UNITS_MIN), f32::from(GROUP_UNITS_MAX)),
+            &format!("{} 列", settings.group_units),
+            hovered,
+            pressed,
+            accent_rgb,
+            editing,
+        );
+        draw_slider(
+            draw,
+            text,
+            layout,
+            SettingsControlId::GroupGapSlider,
+            settings.group_gap_dip,
+            GROUP_GAP_LIMITS,
+            &format!("{} px", settings.group_gap_dip.round() as i32),
+            hovered,
+            pressed,
+            accent_rgb,
+            editing,
+        );
+    }
+
+    if super::liquid_glass::draw_section_header(
+        draw,
+        text,
+        layout,
+        SettingsSectionId::TilesInteraction,
+        expanded_sections,
+        hovered,
+        pressed,
+        accent_rgb,
+    ) {
+        switch_ctrl(
+            draw,
+            layout,
+            SettingsControlId::TileDragAvoidanceSwitch,
+            settings.tile_drag_avoidance,
             hovered,
             pressed,
             accent_rgb,
         );
+        switch_ctrl(
+            draw,
+            layout,
+            SettingsControlId::TileGlassTensionSwitch,
+            settings.tile_glass_tension,
+            hovered,
+            pressed,
+            accent_rgb,
+        );
+    }
+
+    if super::liquid_glass::draw_section_header(
+        draw,
+        text,
+        layout,
+        SettingsSectionId::TilesDefaultSize,
+        expanded_sections,
+        hovered,
+        pressed,
+        accent_rgb,
+    ) {
+        for size in [
+            TileSize::Small,
+            TileSize::Medium,
+            TileSize::Wide,
+            TileSize::Large,
+        ] {
+            button_ctrl(
+                draw,
+                text,
+                layout,
+                SettingsControlId::DefaultTileSize(size),
+                size.label(),
+                settings.default_tile_size == size,
+                hovered,
+                pressed,
+                accent_rgb,
+            );
+        }
     }
 }
 

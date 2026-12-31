@@ -70,8 +70,8 @@ pub use navigation::{
     default_action_for_kind, move_search_selection, rail_item_rect, select_power_command,
 };
 pub use run_mode::{
-    AnimationRefreshMode, ContextMenuScope, RunMode, StartAnchor, StartAnimation, StartHotkey,
-    clamp_start_size,
+    AnimationRefreshMode, ContextMenuScope, CustomHotkey, LeftRailConfig, RunMode, StartAnchor,
+    StartAnimation, StartHotkey, clamp_start_size,
 };
 pub use search::{
     SEARCH_RECENT_LIMIT, SearchBucket, SearchEntry, SearchGroup, SearchResults,

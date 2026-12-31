@@ -96,19 +96,24 @@ pub const SETTINGS_SEARCH_CATALOG: &[SettingsSearchItem] = &[
         page: SettingsPage::TilesAndLayout,
     },
     SettingsSearchItem {
-        title: "磁贴液态玻璃效果与独立光学参数",
-        keywords: "tile liquid glass refraction dispersion bevel blur glare 磁贴 液态玻璃 折射 色散 高光 模糊 色调",
-        page: SettingsPage::TilesAndLayout,
+        title: "左栏快捷按钮与开始应用列表",
+        keywords: "left rail sidebar explorer documents downloads music pictures videos network account 左栏 快捷 按钮 资源管理器 文档 下载 音乐 图片 视频 网络 账户 应用列表",
+        page: SettingsPage::ModeAndSummon,
+    },
+    SettingsSearchItem {
+        title: "磁贴主题（亚克力磁贴 / 液态玻璃磁贴）",
+        keywords: "tile theme liquid glass acrylic refraction dispersion bevel blur glare 磁贴 主题 液态玻璃 亚克力 折射 色散 高光 模糊 色调",
+        page: SettingsPage::Theme,
     },
     SettingsSearchItem {
         title: "磁贴圆角、不透明度与标签显示",
         keywords: "corner opacity label 磁贴 圆角 透明 标签 标题",
-        page: SettingsPage::TilesAndLayout,
+        page: SettingsPage::Theme,
     },
     SettingsSearchItem {
         title: "自动对比度",
         keywords: "contrast 对比度",
-        page: SettingsPage::TilesAndLayout,
+        page: SettingsPage::Theme,
     },
     SettingsSearchItem {
         title: "默认新磁贴尺寸",
@@ -116,8 +121,8 @@ pub const SETTINGS_SEARCH_CATALOG: &[SettingsSearchItem] = &[
         page: SettingsPage::TilesAndLayout,
     },
     SettingsSearchItem {
-        title: "减弱动效与全局动画速度",
-        keywords: "reduce motion animation speed 动效 动画 速度",
+        title: "减弱动效、整体与分项动画速度",
+        keywords: "reduce motion animation speed sub speed 动效 动画 速度 分项 开始 磁贴 切换 界面",
         page: SettingsPage::Motion,
     },
     SettingsSearchItem {
@@ -293,6 +298,18 @@ pub fn slider_edit_seed(settings: &Settings, id: SettingsControlId) -> String {
             format!("{}", (settings.tile_opacity * 100.0).round() as i32)
         }
         SettingsControlId::AnimationSpeedSlider => format!("{:.2}", settings.animation_speed),
+        SettingsControlId::StartMotionSpeedSlider => {
+            format!("{:.2}", settings.start_motion_speed)
+        }
+        SettingsControlId::TileRevealSpeedSlider => {
+            format!("{:.2}", settings.tile_reveal_speed)
+        }
+        SettingsControlId::ViewSwitchSpeedSlider => {
+            format!("{:.2}", settings.view_switch_speed)
+        }
+        SettingsControlId::UiMotionSpeedSlider => {
+            format!("{:.2}", settings.ui_motion_speed)
+        }
         SettingsControlId::HoverRevealSlider => {
             format!(
                 "{}",
@@ -434,6 +451,22 @@ pub fn apply_slider_numeric_text(
             settings.animation_speed =
                 val.clamp(ANIMATION_SPEED_LIMITS.0, ANIMATION_SPEED_LIMITS.1);
         }
+        SettingsControlId::StartMotionSpeedSlider => {
+            settings.start_motion_speed =
+                val.clamp(ANIMATION_SPEED_LIMITS.0, ANIMATION_SPEED_LIMITS.1);
+        }
+        SettingsControlId::TileRevealSpeedSlider => {
+            settings.tile_reveal_speed =
+                val.clamp(ANIMATION_SPEED_LIMITS.0, ANIMATION_SPEED_LIMITS.1);
+        }
+        SettingsControlId::ViewSwitchSpeedSlider => {
+            settings.view_switch_speed =
+                val.clamp(ANIMATION_SPEED_LIMITS.0, ANIMATION_SPEED_LIMITS.1);
+        }
+        SettingsControlId::UiMotionSpeedSlider => {
+            settings.ui_motion_speed =
+                val.clamp(ANIMATION_SPEED_LIMITS.0, ANIMATION_SPEED_LIMITS.1);
+        }
         SettingsControlId::HoverRevealSlider => {
             let frac = if val > 1.0 { val / 100.0 } else { val };
             settings.hover_reveal_intensity = frac.clamp(
@@ -517,6 +550,18 @@ pub fn reset_slider_to_default(settings: &mut Settings, id: SettingsControlId) -
         SettingsControlId::TileOpacitySlider => settings.tile_opacity = DEFAULT_TILE_OPACITY,
         SettingsControlId::AnimationSpeedSlider => {
             settings.animation_speed = DEFAULT_ANIMATION_SPEED;
+        }
+        SettingsControlId::StartMotionSpeedSlider => {
+            settings.start_motion_speed = DEFAULT_ANIMATION_SPEED;
+        }
+        SettingsControlId::TileRevealSpeedSlider => {
+            settings.tile_reveal_speed = DEFAULT_ANIMATION_SPEED;
+        }
+        SettingsControlId::ViewSwitchSpeedSlider => {
+            settings.view_switch_speed = DEFAULT_ANIMATION_SPEED;
+        }
+        SettingsControlId::UiMotionSpeedSlider => {
+            settings.ui_motion_speed = DEFAULT_ANIMATION_SPEED;
         }
         SettingsControlId::HoverRevealSlider => {
             settings.hover_reveal_intensity = DEFAULT_HOVER_REVEAL_INTENSITY;

@@ -19,9 +19,13 @@ impl App {
         };
         self.animation_kind = kind;
         self.last_raw_clock_update = Some(Instant::now());
-        let scale = self
-            .settings
-            .animation_time_scale(self.system_animations_enabled);
+        let scale = if matches!(kind, AnimationKind::StartOpen | AnimationKind::StartClose) {
+            self.settings
+                .start_motion_time_scale(self.system_animations_enabled)
+        } else {
+            self.settings
+                .animation_time_scale(self.system_animations_enabled)
+        };
         if scale <= 0.0 {
             self.animation_duration_ms = duration_ms.max(1);
             self.animation_elapsed_ms = self.animation_duration_ms;
@@ -45,6 +49,30 @@ impl App {
     #[must_use]
     pub fn scaled_animation_duration(&self, duration_ms: u32) -> u32 {
         let scale = self.animation_scale();
+        if scale <= 0.0 {
+            0
+        } else {
+            ((duration_ms as f32) / scale).round().max(1.0) as u32
+        }
+    }
+
+    #[must_use]
+    pub fn scaled_view_switch_duration(&self, duration_ms: u32) -> u32 {
+        let scale = self
+            .settings
+            .view_switch_time_scale(self.system_animations_enabled);
+        if scale <= 0.0 {
+            0
+        } else {
+            ((duration_ms as f32) / scale).round().max(1.0) as u32
+        }
+    }
+
+    #[must_use]
+    pub fn scaled_ui_duration(&self, duration_ms: u32) -> u32 {
+        let scale = self
+            .settings
+            .ui_motion_time_scale(self.system_animations_enabled);
         if scale <= 0.0 {
             0
         } else {
@@ -159,7 +187,17 @@ impl App {
         }
 
         if self.tile_reveal.is_active() {
-            self.tile_reveal.advance(delta_ms);
+            let reveal_scale = self
+                .settings
+                .tile_reveal_time_scale(self.system_animations_enabled);
+            let step_ms = if reveal_scale <= 0.0 {
+                delta_ms
+            } else {
+                ((delta_ms as f32) * (reveal_scale / self.animation_scale().max(0.001)))
+                    .round()
+                    .max(1.0) as u32
+            };
+            self.tile_reveal.advance(step_ms);
             changed = true;
         }
 

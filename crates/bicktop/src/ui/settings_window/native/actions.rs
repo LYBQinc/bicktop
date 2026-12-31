@@ -60,6 +60,34 @@ impl SettingsWindowState {
                     fraction,
                 );
             }
+            SettingsControlId::StartMotionSpeedSlider => {
+                self.settings.start_motion_speed = window::lerp_limits(
+                    ANIMATION_SPEED_LIMITS.0,
+                    ANIMATION_SPEED_LIMITS.1,
+                    fraction,
+                );
+            }
+            SettingsControlId::TileRevealSpeedSlider => {
+                self.settings.tile_reveal_speed = window::lerp_limits(
+                    ANIMATION_SPEED_LIMITS.0,
+                    ANIMATION_SPEED_LIMITS.1,
+                    fraction,
+                );
+            }
+            SettingsControlId::ViewSwitchSpeedSlider => {
+                self.settings.view_switch_speed = window::lerp_limits(
+                    ANIMATION_SPEED_LIMITS.0,
+                    ANIMATION_SPEED_LIMITS.1,
+                    fraction,
+                );
+            }
+            SettingsControlId::UiMotionSpeedSlider => {
+                self.settings.ui_motion_speed = window::lerp_limits(
+                    ANIMATION_SPEED_LIMITS.0,
+                    ANIMATION_SPEED_LIMITS.1,
+                    fraction,
+                );
+            }
             SettingsControlId::HoverRevealSlider => {
                 self.settings.hover_reveal_intensity = window::lerp_limits(
                     HOVER_REVEAL_INTENSITY_LIMITS.0,
@@ -227,7 +255,7 @@ impl SettingsWindowState {
                     .map(|item| (item.page, item.title));
                 if let Some((page, title)) = target {
                     if title.contains("液态玻璃") {
-                        self.collapsed_sections = 0;
+                        self.expanded_sections = u64::MAX;
                     }
                     self.search_query.clear();
                     self.search_focused = false;
@@ -235,7 +263,7 @@ impl SettingsWindowState {
                 }
             }
             SettingsControlId::SectionToggle(section) => {
-                self.collapsed_sections ^= section.bit();
+                self.expanded_sections ^= section.bit();
                 self.clamp_scroll();
             }
             SettingsControlId::Nav(page) => {
@@ -252,10 +280,12 @@ impl SettingsWindowState {
                 self.settings.auto_contrast = !self.settings.auto_contrast;
                 self.save_and_notify();
             }
-            SettingsControlId::TileLiquidGlassSwitch => {
-                self.settings.tile_liquid_glass = !self.settings.tile_liquid_glass;
-                self.clamp_scroll();
-                self.save_and_notify();
+            SettingsControlId::TileTheme(liquid) => {
+                if self.settings.tile_liquid_glass != liquid {
+                    self.settings.tile_liquid_glass = liquid;
+                    self.clamp_scroll();
+                    self.save_and_notify();
+                }
             }
             SettingsControlId::TileGlassTensionSwitch => {
                 self.settings.tile_glass_tension = !self.settings.tile_glass_tension;
@@ -496,9 +526,18 @@ impl SettingsWindowState {
             SettingsControlId::OpenOnboarding => {
                 self.post_parent(crate::window::WM_APP_OPEN_ONBOARDING);
             }
-            SettingsControlId::StartHotkey(hotkey) => {
-                self.settings.start_hotkey = hotkey;
+            SettingsControlId::HotkeyRecorder => {
+                self.recording_hotkey = !self.recording_hotkey;
+            }
+            SettingsControlId::LeftRailToggle(opt) => {
+                opt.toggle(&mut self.settings.left_rail);
                 self.save_and_notify();
+            }
+            SettingsControlId::SidebarCheckUpdates => {
+                self.post_parent(crate::window::WM_APP_CHECK_UPDATES);
+            }
+            SettingsControlId::SidebarOnboarding => {
+                self.post_parent(crate::window::WM_APP_OPEN_ONBOARDING);
             }
             SettingsControlId::StartFullscreenSwitch => {
                 self.settings.start_fullscreen = !self.settings.start_fullscreen;

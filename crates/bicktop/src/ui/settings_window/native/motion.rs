@@ -35,7 +35,7 @@ impl SettingsWindowState {
 
     pub(super) fn motion_time_scale(&self) -> f32 {
         self.settings
-            .animation_time_scale(crate::app::system_animations_enabled())
+            .ui_motion_time_scale(crate::app::system_animations_enabled())
     }
 
     pub(super) fn visual_transition_state(&self) -> Option<(VisualSnapshot, f32)> {

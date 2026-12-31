@@ -4,14 +4,14 @@ use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use bicktop_core::{Settings, StartHotkey};
+use bicktop_core::{CustomHotkey, Settings};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_SHIFT,
-    RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_LWIN, VK_NONAME, VK_RWIN,
-    VK_SPACE,
+    HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT,
+    MOD_CONTROL, MOD_SHIFT, MOD_WIN, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY,
+    VK_LWIN, VK_NONAME, VK_RWIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, MSG, PostMessageW, PostThreadMessageW,
@@ -38,7 +38,7 @@ struct HookRuntime {
 struct ActiveInput {
     hwnd: isize,
     hotkey: bool,
-    requested_hotkey: StartHotkey,
+    requested_hotkey: CustomHotkey,
     hook: Option<HookRuntime>,
     visible: bool,
     exit_pending: bool,
@@ -63,8 +63,8 @@ pub fn activate(hwnd: HWND, settings: &Settings) -> Result<(), String> {
     deactivate();
     let hook_requested =
         settings.run_mode == bicktop_core::RunMode::Start && settings.start_win_key_enabled;
-    let hotkey = match register_backup_hotkey(hwnd, settings.start_hotkey) {
-        Ok(()) => true,
+    let hotkey = match register_backup_hotkey(hwnd, settings.custom_start_hotkey) {
+        Ok(registered) => registered,
         Err(_) if hook_requested => {
             crate::logging::event("start-hotkey.register.failed", &[]);
             false
@@ -86,7 +86,7 @@ pub fn activate(hwnd: HWND, settings: &Settings) -> Result<(), String> {
         *active.borrow_mut() = ActiveInput {
             hwnd: hwnd.0 as isize,
             hotkey,
-            requested_hotkey: settings.start_hotkey,
+            requested_hotkey: settings.custom_start_hotkey,
             hook,
             visible,
             exit_pending,
@@ -117,7 +117,7 @@ pub fn maintain(hwnd: HWND, settings: &Settings) {
     let restart = ACTIVE.with(|active| {
         let active = active.borrow();
         active.hwnd != hwnd.0 as isize
-            || active.requested_hotkey != settings.start_hotkey
+            || active.requested_hotkey != settings.custom_start_hotkey
             || active
                 .hook
                 .as_ref()
@@ -215,22 +215,27 @@ pub fn take_collapse_request() -> bool {
     ACTIVE.with(|active| std::mem::take(&mut active.borrow_mut().collapse_requested))
 }
 
-fn register_backup_hotkey(hwnd: HWND, hotkey: StartHotkey) -> Result<(), String> {
-    let modifiers = match hotkey {
-        StartHotkey::CtrlAltSpace => MOD_CONTROL | MOD_ALT,
-        StartHotkey::CtrlShiftSpace => MOD_CONTROL | MOD_SHIFT,
-        StartHotkey::AltSpace => MOD_ALT,
-    };
-    // SAFETY: hwnd is the live UI window and the id is reserved inside this module.
-    unsafe {
-        RegisterHotKey(
-            Some(hwnd),
-            START_HOTKEY_ID,
-            modifiers,
-            u32::from(VK_SPACE.0),
-        )
+fn register_backup_hotkey(hwnd: HWND, hotkey: CustomHotkey) -> Result<bool, String> {
+    if !hotkey.is_enabled() {
+        return Ok(false);
     }
-    .map_err(|error| format!("注册开始模式备用热键失败：{error}"))
+    let mut modifiers = HOT_KEY_MODIFIERS(0);
+    if hotkey.ctrl {
+        modifiers |= MOD_CONTROL;
+    }
+    if hotkey.alt {
+        modifiers |= MOD_ALT;
+    }
+    if hotkey.shift {
+        modifiers |= MOD_SHIFT;
+    }
+    if hotkey.win {
+        modifiers |= MOD_WIN;
+    }
+    // SAFETY: hwnd is the live UI window and the id is reserved inside this module.
+    unsafe { RegisterHotKey(Some(hwnd), START_HOTKEY_ID, modifiers, u32::from(hotkey.vk)) }
+        .map(|()| true)
+        .map_err(|error| format!("注册开始模式备用热键失败：{error}"))
 }
 
 fn unregister_backup_hotkey(hwnd: HWND, registered: bool) {

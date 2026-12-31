@@ -181,6 +181,141 @@ impl StartHotkey {
     }
 }
 
+/// User-recorded global summon hotkey (`vk == 0` disables the hotkey).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub struct CustomHotkey {
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub win: bool,
+    #[serde(default)]
+    pub vk: u16,
+}
+
+impl CustomHotkey {
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        self.vk != 0
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    #[must_use]
+    pub fn label(self) -> String {
+        if !self.is_enabled() {
+            return "未启用（单击录制）".to_owned();
+        }
+        let mut parts: Vec<String> = Vec::with_capacity(5);
+        if self.ctrl {
+            parts.push("Ctrl".to_owned());
+        }
+        if self.alt {
+            parts.push("Alt".to_owned());
+        }
+        if self.shift {
+            parts.push("Shift".to_owned());
+        }
+        if self.win {
+            parts.push("Win".to_owned());
+        }
+        parts.push(vk_display_name(self.vk));
+        parts.join("+")
+    }
+}
+
+fn vk_display_name(vk: u16) -> String {
+    match vk {
+        0x08 => "Backspace".to_owned(),
+        0x09 => "Tab".to_owned(),
+        0x0D => "Enter".to_owned(),
+        0x13 => "Pause".to_owned(),
+        0x1B => "Esc".to_owned(),
+        0x20 => "Space".to_owned(),
+        0x21 => "PgUp".to_owned(),
+        0x22 => "PgDn".to_owned(),
+        0x23 => "End".to_owned(),
+        0x24 => "Home".to_owned(),
+        0x25 => "Left".to_owned(),
+        0x26 => "Up".to_owned(),
+        0x27 => "Right".to_owned(),
+        0x28 => "Down".to_owned(),
+        0x2D => "Insert".to_owned(),
+        0x2E => "Delete".to_owned(),
+        0x30..=0x39 => ((vk as u8) as char).to_string(),
+        0x41..=0x5A => ((vk as u8) as char).to_string(),
+        0x60..=0x69 => format!("Num{}", vk - 0x60),
+        0x70..=0x7B => format!("F{}", vk - 0x6F),
+        0xBA => ";".to_owned(),
+        0xBB => "=".to_owned(),
+        0xBC => ",".to_owned(),
+        0xBD => "-".to_owned(),
+        0xBE => ".".to_owned(),
+        0xBF => "/".to_owned(),
+        0xC0 => "`".to_owned(),
+        0xDB => "[".to_owned(),
+        0xDC => "\\".to_owned(),
+        0xDD => "]".to_owned(),
+        0xDE => "'".to_owned(),
+        other => format!("VK_0x{other:02X}"),
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Configurable buttons shown on the Win10 Start Menu left rail plus the
+/// expandable left-side Start app list.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub struct LeftRailConfig {
+    #[serde(default = "default_true")]
+    pub show_account: bool,
+    #[serde(default = "default_true")]
+    pub show_settings: bool,
+    #[serde(default)]
+    pub show_explorer: bool,
+    #[serde(default)]
+    pub show_documents: bool,
+    #[serde(default = "default_true")]
+    pub show_downloads: bool,
+    #[serde(default)]
+    pub show_music: bool,
+    #[serde(default)]
+    pub show_pictures: bool,
+    #[serde(default)]
+    pub show_videos: bool,
+    #[serde(default)]
+    pub show_network: bool,
+    #[serde(default)]
+    pub show_personal_folder: bool,
+    #[serde(default = "default_true")]
+    pub show_start_app_list: bool,
+}
+
+impl Default for LeftRailConfig {
+    fn default() -> Self {
+        Self {
+            show_account: true,
+            show_settings: true,
+            show_explorer: false,
+            show_documents: false,
+            show_downloads: true,
+            show_music: false,
+            show_pictures: false,
+            show_videos: false,
+            show_network: false,
+            show_personal_folder: false,
+            show_start_app_list: true,
+        }
+    }
+}
+
 #[must_use]
 pub fn clamp_start_size(width_dip: f32, height_dip: f32) -> (f32, f32) {
     (

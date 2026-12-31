@@ -30,7 +30,8 @@ pub(super) fn paint_settings(hwnd: HWND) {
                 .editing_slider
                 .as_ref()
                 .map(|(id, buf)| (*id, buf.as_str())),
-            collapsed_sections: state.collapsed_sections,
+            expanded_sections: state.expanded_sections,
+            recording_hotkey: state.recording_hotkey,
             presets: &state.presets,
             preset_name_draft: &state.preset_name_draft,
             preset_name_focused: state.preset_name_focused,
@@ -54,7 +55,8 @@ pub(super) fn paint_settings(hwnd: HWND) {
                             .editing_slider
                             .as_ref()
                             .map(|(id, buf)| (*id, buf.as_str())),
-                        collapsed_sections: state.collapsed_sections,
+                        expanded_sections: state.expanded_sections,
+                        recording_hotkey: state.recording_hotkey,
                         presets: &state.presets,
                         preset_name_draft: &state.preset_name_draft,
                         preset_name_focused: state.preset_name_focused,
@@ -73,7 +75,7 @@ pub(super) fn paint_settings(hwnd: HWND) {
         {
             let time_scale = state
                 .settings
-                .animation_time_scale(crate::app::system_animations_enabled());
+                .ui_motion_time_scale(crate::app::system_animations_enabled());
             let duration = (0.220 / time_scale.max(0.001)).max(0.001);
             let fraction = (started.elapsed().as_secs_f32() / duration).clamp(0.0, 1.0);
             if fraction < 1.0
@@ -89,7 +91,8 @@ pub(super) fn paint_settings(hwnd: HWND) {
                         search_query: "",
                         search_focused: false,
                         editing_slider: None,
-                        collapsed_sections: state.collapsed_sections,
+                        expanded_sections: state.expanded_sections,
+                        recording_hotkey: state.recording_hotkey,
                         presets: &state.presets,
                         preset_name_draft: &state.preset_name_draft,
                         preset_name_focused: state.preset_name_focused,

@@ -38,7 +38,7 @@ use crate::app::class_cursors;
 use crate::render::Frame;
 
 use super::draw::{SettingsRenderState, render_settings_frame};
-use super::layout::{SettingsControlId, SettingsLayout, SettingsPage, SettingsSectionId};
+use super::layout::{SettingsControlId, SettingsLayout, SettingsPage};
 use motion::VisualSnapshot;
 
 pub const SETTINGS_WINDOW_CLASS: PCWSTR = w!("Bicktop.Settings");
@@ -98,7 +98,8 @@ struct SettingsWindowState {
     preset_name_focused: bool,
     presets: Vec<bicktop_core::ConfigPreset>,
     editing_slider: Option<(SettingsControlId, String)>,
-    collapsed_sections: u32,
+    expanded_sections: u64,
+    recording_hotkey: bool,
 }
 
 impl SettingsWindowState {
@@ -131,7 +132,7 @@ impl SettingsWindowState {
             self.scroll_dip,
             &self.settings,
             &self.search_query,
-            self.collapsed_sections,
+            self.expanded_sections,
             &self.presets,
         ))
     }
@@ -151,7 +152,7 @@ impl SettingsWindowState {
         self.visual_transition_started = None;
         if self
             .settings
-            .animation_time_scale(crate::app::system_animations_enabled())
+            .ui_motion_time_scale(crate::app::system_animations_enabled())
             > 0.0
         {
             self.previous_page = Some(self.page);
@@ -259,11 +260,6 @@ fn open_or_activate_for_page(
     }
 
     ensure_class_registered()?;
-    let default_collapsed = if settings.tile_liquid_glass {
-        0
-    } else {
-        SettingsSectionId::LiquidTileOptics.bit()
-    };
     let preset_store = bicktop_core::ConfigPresetStore::new(
         store
             .path()
@@ -295,7 +291,8 @@ fn open_or_activate_for_page(
         preset_name_focused: false,
         presets,
         editing_slider: None,
-        collapsed_sections: default_collapsed,
+        expanded_sections: 0,
+        recording_hotkey: false,
     });
     let raw = Box::into_raw(state);
     let module = unsafe { GetModuleHandleW(None) }.map_err(|error| error.to_string())?;
@@ -543,6 +540,9 @@ unsafe extern "system" fn settings_window_proc(
                 if id != Some(SettingsControlId::PresetNameInput) {
                     state.preset_name_focused = false;
                 }
+                if id != Some(SettingsControlId::HotkeyRecorder) {
+                    state.recording_hotkey = false;
+                }
                 state.set_visual(id, id);
                 state.active_slider = id.filter(|id| id.is_slider());
                 if let Some(slider) = state.active_slider {
@@ -576,10 +576,43 @@ unsafe extern "system" fn settings_window_proc(
             }
             LRESULT(0)
         }
-        WM_KEYDOWN => {
+        WM_KEYDOWN | windows::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN => {
             let key = (wparam.0 & 0xffff) as u16;
             if let Some(raw) = SettingsWindowState::pointer(hwnd) {
                 let state = unsafe { &mut *raw };
+                if state.recording_hotkey {
+                    if key == VK_ESCAPE.0 {
+                        state.settings.custom_start_hotkey.clear();
+                        state.recording_hotkey = false;
+                        state.save_and_notify();
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                        return LRESULT(0);
+                    }
+                    // Ignore bare modifier presses until a primary key is pressed.
+                    if matches!(
+                        key,
+                        0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5
+                    ) {
+                        return LRESULT(0);
+                    }
+                    let key_down = |vk: i32| unsafe {
+                        (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(vk) as u16)
+                            & 0x8000
+                            != 0
+                    };
+                    state.settings.custom_start_hotkey = bicktop_core::CustomHotkey {
+                        ctrl: key_down(0x11),
+                        alt: key_down(0x12)
+                            || message == windows::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN,
+                        shift: key_down(0x10),
+                        win: key_down(0x5B) || key_down(0x5C),
+                        vk: key,
+                    };
+                    state.recording_hotkey = false;
+                    state.save_and_notify();
+                    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                    return LRESULT(0);
+                }
                 if state.editing_slider.is_some() {
                     if key == VK_RETURN.0 {
                         state.commit_slider_edit();

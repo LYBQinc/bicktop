@@ -3,8 +3,8 @@ use bicktop_core::{
     LIST_SORT_MODES, ListSortMode, RunMode, SETTINGS_BACKGROUND_COLOR_PRESETS,
     SETTINGS_COLOR_SWATCH_DIP, SETTINGS_NAV_WIDTH_DIP, SETTINGS_SWITCH_HEIGHT_DIP,
     SETTINGS_SWITCH_WIDTH_DIP, SETTINGS_THEME_COLOR_PRESETS, SETTINGS_TINT_COLOR_PRESETS, Settings,
-    StartAnchor, StartAnimation, StartHotkey, TaskbarAppearance, TaskbarStartColorMode,
-    TaskbarStartStyle, TileRevealMode, TileSize, WindowShadowLevel,
+    StartAnchor, StartAnimation, TaskbarAppearance, TaskbarStartColorMode, TaskbarStartStyle,
+    TileRevealMode, TileSize, WindowShadowLevel,
 };
 
 const PAGE_MARGIN_DIP: f32 = 32.0;
@@ -79,6 +79,88 @@ pub enum ColorPickerTarget {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LeftRailOption {
+    StartAppList,
+    Account,
+    Settings,
+    Explorer,
+    Documents,
+    Downloads,
+    Music,
+    Pictures,
+    Videos,
+    Network,
+    PersonalFolder,
+}
+
+impl LeftRailOption {
+    pub const ALL: [Self; 11] = [
+        Self::StartAppList,
+        Self::Account,
+        Self::Settings,
+        Self::Explorer,
+        Self::Documents,
+        Self::Downloads,
+        Self::Music,
+        Self::Pictures,
+        Self::Videos,
+        Self::Network,
+        Self::PersonalFolder,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::StartAppList => "左侧应用列表",
+            Self::Account => "用户账户",
+            Self::Settings => "系统设置",
+            Self::Explorer => "文件资源管理器",
+            Self::Documents => "文档",
+            Self::Downloads => "下载",
+            Self::Music => "音乐",
+            Self::Pictures => "图片",
+            Self::Videos => "视频",
+            Self::Network => "网络",
+            Self::PersonalFolder => "个人文件夹",
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self, cfg: &bicktop_core::LeftRailConfig) -> bool {
+        match self {
+            Self::StartAppList => cfg.show_start_app_list,
+            Self::Account => cfg.show_account,
+            Self::Settings => cfg.show_settings,
+            Self::Explorer => cfg.show_explorer,
+            Self::Documents => cfg.show_documents,
+            Self::Downloads => cfg.show_downloads,
+            Self::Music => cfg.show_music,
+            Self::Pictures => cfg.show_pictures,
+            Self::Videos => cfg.show_videos,
+            Self::Network => cfg.show_network,
+            Self::PersonalFolder => cfg.show_personal_folder,
+        }
+    }
+
+    pub fn toggle(self, cfg: &mut bicktop_core::LeftRailConfig) {
+        let slot = match self {
+            Self::StartAppList => &mut cfg.show_start_app_list,
+            Self::Account => &mut cfg.show_account,
+            Self::Settings => &mut cfg.show_settings,
+            Self::Explorer => &mut cfg.show_explorer,
+            Self::Documents => &mut cfg.show_documents,
+            Self::Downloads => &mut cfg.show_downloads,
+            Self::Music => &mut cfg.show_music,
+            Self::Pictures => &mut cfg.show_pictures,
+            Self::Videos => &mut cfg.show_videos,
+            Self::Network => &mut cfg.show_network,
+            Self::PersonalFolder => &mut cfg.show_personal_folder,
+        };
+        *slot = !*slot;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SettingsControlId {
     SearchBox,
     SearchResult(usize),
@@ -92,7 +174,7 @@ pub enum SettingsControlId {
     GlassBevelSlider,
     GlassBlurSlider,
     GlassGlareSlider,
-    TileLiquidGlassSwitch,
+    TileTheme(bool),
     TileGlassTensionSwitch,
     TileDragAvoidanceSwitch,
     TileGlassRefractionSlider,
@@ -142,11 +224,16 @@ pub enum SettingsControlId {
     SortDescendingSwitch,
     RunMode(RunMode),
     AnimationSpeedSlider,
+    StartMotionSpeedSlider,
+    TileRevealSpeedSlider,
+    ViewSwitchSpeedSlider,
+    UiMotionSpeedSlider,
     HoverRevealSlider,
     ReduceMotionSwitch,
     LaunchOnStartupSwitch,
     ContextMenuScope(ContextMenuScope),
     StartWinKeySwitch,
+    LeftRailToggle(LeftRailOption),
     TaskbarStartButtonSwitch,
     TaskbarStartStyle(TaskbarStartStyle),
     TaskbarStartColorMode(TaskbarStartColorMode),
@@ -155,7 +242,7 @@ pub enum SettingsControlId {
     TileRevealMode(TileRevealMode),
     AnimationRefreshMode(AnimationRefreshMode),
     DeviceAdaptationSummary,
-    StartHotkey(StartHotkey),
+    HotkeyRecorder,
     StartFullscreenSwitch,
     StartWidthSlider,
     StartHeightSlider,
@@ -170,6 +257,8 @@ pub enum SettingsControlId {
     OpenConfigDir,
     OpenLogsDir,
     OpenOnboarding,
+    SidebarCheckUpdates,
+    SidebarOnboarding,
     ToggleTrayIcon,
     Exit,
 }
@@ -181,6 +270,10 @@ impl SettingsControlId {
             self,
             Self::CornerSlider
                 | Self::AnimationSpeedSlider
+                | Self::StartMotionSpeedSlider
+                | Self::TileRevealSpeedSlider
+                | Self::ViewSwitchSpeedSlider
+                | Self::UiMotionSpeedSlider
                 | Self::HoverRevealSlider
                 | Self::BlurSlider
                 | Self::TintOpacitySlider
@@ -311,7 +404,7 @@ impl SettingsLayout {
         requested_scroll_dip: f32,
         settings: &Settings,
         search_query: &str,
-        collapsed_sections: u32,
+        expanded_sections: u64,
     ) -> Self {
         compute_layout(
             page,
@@ -321,7 +414,7 @@ impl SettingsLayout {
             requested_scroll_dip,
             settings,
             search_query,
-            collapsed_sections,
+            expanded_sections,
             &[],
         )
     }
@@ -336,7 +429,7 @@ impl SettingsLayout {
         requested_scroll_dip: f32,
         settings: &Settings,
         search_query: &str,
-        collapsed_sections: u32,
+        expanded_sections: u64,
         presets: &[bicktop_core::ConfigPreset],
     ) -> Self {
         compute_layout(
@@ -347,7 +440,7 @@ impl SettingsLayout {
             requested_scroll_dip,
             settings,
             search_query,
-            collapsed_sections,
+            expanded_sections,
             presets,
         )
     }
@@ -422,7 +515,7 @@ fn compute_layout(
     requested_scroll_dip: f32,
     settings: &Settings,
     search_query: &str,
-    collapsed_sections: u32,
+    expanded_sections: u64,
     presets: &[bicktop_core::ConfigPreset],
 ) -> SettingsLayout {
     let scale = scale.max(0.5);
@@ -431,7 +524,7 @@ fn compute_layout(
     let content_x = SETTINGS_NAV_WIDTH_DIP + PAGE_MARGIN_DIP;
     let content_right = (width_dip - PAGE_MARGIN_DIP).max(content_x + 1.0);
     let content_width = (content_right - content_x).max(1.0);
-    let mut builder = LayoutBuilder::new(content_x, content_width, collapsed_sections);
+    let mut builder = LayoutBuilder::new(content_x, content_width, expanded_sections);
 
     builder.push_control(
         SettingsControlId::SearchBox,
@@ -442,22 +535,46 @@ fn compute_layout(
             SettingsControlId::Nav(item),
             DipRect::new(
                 0.0,
-                58.0 + index as f32 * 38.0,
+                56.0 + index as f32 * 34.0,
                 SETTINGS_NAV_WIDTH_DIP,
-                34.0,
+                32.0,
             ),
         );
     }
-    let nav_bottom_floor = 58.0 + SettingsPage::ALL.len() as f32 * 38.0 + 10.0;
-    let tray_y = (height_dip - 84.0).max(nav_bottom_floor);
-    let exit_y = tray_y + 38.0;
+    let nav_bottom_floor = 56.0 + SettingsPage::ALL.len() as f32 * 34.0 + 12.0;
+    let btn_h = 28.0_f32;
+    let btn_pitch = 33.0_f32;
+    let first_y = (height_dip - 12.0 - btn_pitch * 3.0 - btn_h).max(nav_bottom_floor);
+    builder.push_control(
+        SettingsControlId::SidebarCheckUpdates,
+        DipRect::new(16.0, first_y, SETTINGS_NAV_WIDTH_DIP - 32.0, btn_h),
+    );
+    builder.push_control(
+        SettingsControlId::SidebarOnboarding,
+        DipRect::new(
+            16.0,
+            first_y + btn_pitch,
+            SETTINGS_NAV_WIDTH_DIP - 32.0,
+            btn_h,
+        ),
+    );
     builder.push_control(
         SettingsControlId::ToggleTrayIcon,
-        DipRect::new(16.0, tray_y, SETTINGS_NAV_WIDTH_DIP - 32.0, 32.0),
+        DipRect::new(
+            16.0,
+            first_y + btn_pitch * 2.0,
+            SETTINGS_NAV_WIDTH_DIP - 32.0,
+            btn_h,
+        ),
     );
     builder.push_control(
         SettingsControlId::Exit,
-        DipRect::new(16.0, exit_y, SETTINGS_NAV_WIDTH_DIP - 32.0, 32.0),
+        DipRect::new(
+            16.0,
+            first_y + btn_pitch * 3.0,
+            SETTINGS_NAV_WIDTH_DIP - 32.0,
+            btn_h,
+        ),
     );
 
     if !search_query.trim().is_empty() {
@@ -524,20 +641,20 @@ struct LayoutBuilder {
     content_width: f32,
     right: f32,
     y: f32,
-    collapsed_sections: u32,
+    expanded_sections: u64,
     controls: Vec<SettingsControl>,
     texts: Vec<SettingsTextBlock>,
     slider_values: Vec<SettingsSliderValue>,
 }
 
 impl LayoutBuilder {
-    fn new(x: f32, content_width: f32, collapsed_sections: u32) -> Self {
+    fn new(x: f32, content_width: f32, expanded_sections: u64) -> Self {
         Self {
             x,
             content_width,
             right: x + content_width,
             y: CONTENT_START_DIP,
-            collapsed_sections,
+            expanded_sections,
             controls: Vec::new(),
             texts: Vec::new(),
             slider_values: Vec::new(),
@@ -545,12 +662,12 @@ impl LayoutBuilder {
     }
 
     fn collapsible_section(&mut self, id: SettingsSectionId) -> bool {
-        let expanded = (self.collapsed_sections & id.bit()) == 0;
+        let expanded = (self.expanded_sections & id.bit()) != 0;
         self.push_control(
             SettingsControlId::SectionToggle(id),
             DipRect::new(self.x, self.y, self.content_width, 36.0),
         );
-        self.y += 36.0 + 10.0;
+        self.y += 36.0 + if expanded { 10.0 } else { 8.0 };
         expanded
     }
 

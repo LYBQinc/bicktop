@@ -9,8 +9,8 @@ use serde_json::Value;
 use crate::background::{BackgroundEffect, BackgroundFit, BackgroundSource};
 use crate::list_view::ListSortMode;
 use crate::run_mode::{
-    AnimationRefreshMode, ContextMenuScope, RunMode, StartAnchor, StartAnimation, StartHotkey,
-    clamp_start_size,
+    AnimationRefreshMode, ContextMenuScope, CustomHotkey, LeftRailConfig, RunMode, StartAnchor,
+    StartAnimation, StartHotkey, clamp_start_size,
 };
 use crate::tile_board::TileSize;
 
@@ -97,7 +97,7 @@ pub const DEFAULT_CONTEXT_MENU_ENABLED: bool = false;
 pub const DEFAULT_HIDE_TRAY_ICON: bool = false;
 pub const DEFAULT_ICON_SCALE: f32 = 1.0;
 pub const ICON_SCALE_LIMITS: (f32, f32) = (0.50, 2.00);
-pub const DEFAULT_TASKBAR_START_BUTTON_ENABLED: bool = false;
+pub const DEFAULT_TASKBAR_START_BUTTON_ENABLED: bool = true;
 pub const DEFAULT_TASKBAR_START_CUSTOM_COLOR: &str = "#0078D4";
 pub const DEFAULT_AUTO_CHECK_UPDATES: bool = true;
 pub const DEFAULT_SHOW_CHANGELOG_AFTER_UPDATE: bool = true;
@@ -128,10 +128,10 @@ impl TileRevealMode {
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TaskbarStartStyle {
-    #[default]
     Win10Perspective,
     Win11Default,
     Win11SharpWhite,
+    #[default]
     BicktopLogo,
     NativeClickOnly,
 }
@@ -419,6 +419,18 @@ pub struct Settings {
     pub taskbar_appearance: TaskbarAppearance,
     pub start_win_key_enabled: bool,
     pub start_hotkey: StartHotkey,
+    #[serde(default)]
+    pub custom_start_hotkey: CustomHotkey,
+    #[serde(default = "default_animation_speed")]
+    pub start_motion_speed: f32,
+    #[serde(default = "default_animation_speed")]
+    pub tile_reveal_speed: f32,
+    #[serde(default = "default_animation_speed")]
+    pub view_switch_speed: f32,
+    #[serde(default = "default_animation_speed")]
+    pub ui_motion_speed: f32,
+    #[serde(default)]
+    pub left_rail: LeftRailConfig,
     pub start_fullscreen: bool,
     pub start_width_dip: f32,
     pub start_height_dip: f32,
@@ -508,6 +520,12 @@ impl Default for Settings {
             taskbar_appearance: TaskbarAppearance::default(),
             start_win_key_enabled: true,
             start_hotkey: StartHotkey::default(),
+            custom_start_hotkey: CustomHotkey::default(),
+            start_motion_speed: DEFAULT_ANIMATION_SPEED,
+            tile_reveal_speed: DEFAULT_ANIMATION_SPEED,
+            view_switch_speed: DEFAULT_ANIMATION_SPEED,
+            ui_motion_speed: DEFAULT_ANIMATION_SPEED,
+            left_rail: LeftRailConfig::default(),
             start_fullscreen: false,
             start_width_dip: DEFAULT_START_WIDTH_DIP,
             start_height_dip: DEFAULT_START_HEIGHT_DIP,
@@ -645,6 +663,26 @@ impl Settings {
             DEFAULT_TILE_GLASS_TINT_OPACITY,
             TILE_GLASS_TINT_OPACITY_LIMITS,
         );
+        self.start_motion_speed = sanitize_f32(
+            self.start_motion_speed,
+            DEFAULT_ANIMATION_SPEED,
+            ANIMATION_SPEED_LIMITS,
+        );
+        self.tile_reveal_speed = sanitize_f32(
+            self.tile_reveal_speed,
+            DEFAULT_ANIMATION_SPEED,
+            ANIMATION_SPEED_LIMITS,
+        );
+        self.view_switch_speed = sanitize_f32(
+            self.view_switch_speed,
+            DEFAULT_ANIMATION_SPEED,
+            ANIMATION_SPEED_LIMITS,
+        );
+        self.ui_motion_speed = sanitize_f32(
+            self.ui_motion_speed,
+            DEFAULT_ANIMATION_SPEED,
+            ANIMATION_SPEED_LIMITS,
+        );
         let (start_width, start_height) =
             clamp_start_size(self.start_width_dip, self.start_height_dip);
         self.start_width_dip = start_width;
@@ -750,6 +788,8 @@ impl Settings {
         let keep_run_mode = self.run_mode;
         let keep_win_key = self.start_win_key_enabled;
         let keep_hotkey = self.start_hotkey;
+        let keep_custom_hotkey = self.custom_start_hotkey;
+        let keep_left_rail = self.left_rail;
         let keep_taskbar_btn = self.taskbar_start_button_enabled;
 
         *self = preset.clone();
@@ -766,6 +806,8 @@ impl Settings {
         self.run_mode = keep_run_mode;
         self.start_win_key_enabled = keep_win_key;
         self.start_hotkey = keep_hotkey;
+        self.custom_start_hotkey = keep_custom_hotkey;
+        self.left_rail = keep_left_rail;
         self.taskbar_start_button_enabled = keep_taskbar_btn;
         self.sanitize();
     }
@@ -780,6 +822,39 @@ impl Settings {
                 .clamp(ANIMATION_SPEED_LIMITS.0, ANIMATION_SPEED_LIMITS.1)
         }
     }
+
+    fn category_time_scale(&self, system_animations_enabled: bool, category_speed: f32) -> f32 {
+        let base = self.animation_time_scale(system_animations_enabled);
+        if base <= 0.0 || category_speed <= 0.0 {
+            0.0
+        } else {
+            (base * category_speed).clamp(0.25, 4.0)
+        }
+    }
+
+    #[must_use]
+    pub fn start_motion_time_scale(&self, system_animations_enabled: bool) -> f32 {
+        self.category_time_scale(system_animations_enabled, self.start_motion_speed)
+    }
+
+    #[must_use]
+    pub fn tile_reveal_time_scale(&self, system_animations_enabled: bool) -> f32 {
+        self.category_time_scale(system_animations_enabled, self.tile_reveal_speed)
+    }
+
+    #[must_use]
+    pub fn view_switch_time_scale(&self, system_animations_enabled: bool) -> f32 {
+        self.category_time_scale(system_animations_enabled, self.view_switch_speed)
+    }
+
+    #[must_use]
+    pub fn ui_motion_time_scale(&self, system_animations_enabled: bool) -> f32 {
+        self.category_time_scale(system_animations_enabled, self.ui_motion_speed)
+    }
+}
+
+fn default_animation_speed() -> f32 {
+    DEFAULT_ANIMATION_SPEED
 }
 
 fn default_icon_scale() -> f32 {
@@ -1291,6 +1366,20 @@ pub fn parse_settings_bytes(bytes: &[u8]) -> LoadOutcome {
         bool
     );
     field!("start_hotkey", outcome.settings.start_hotkey, StartHotkey);
+    field!(
+        "custom_start_hotkey",
+        outcome.settings.custom_start_hotkey,
+        CustomHotkey
+    );
+    field!(
+        "start_motion_speed",
+        outcome.settings.start_motion_speed,
+        f32
+    );
+    field!("tile_reveal_speed", outcome.settings.tile_reveal_speed, f32);
+    field!("view_switch_speed", outcome.settings.view_switch_speed, f32);
+    field!("ui_motion_speed", outcome.settings.ui_motion_speed, f32);
+    field!("left_rail", outcome.settings.left_rail, LeftRailConfig);
     field!("start_fullscreen", outcome.settings.start_fullscreen, bool);
     field!("start_width_dip", outcome.settings.start_width_dip, f32);
     field!("start_height_dip", outcome.settings.start_height_dip, f32);
@@ -1724,6 +1813,53 @@ mod tests {
 
         let after_del = store.delete(&saved[0].id).unwrap();
         assert!(after_del.is_empty());
+    }
+
+    #[test]
+    fn v4_defaults_and_custom_hotkey_subspeeds_left_rail_round_trip() {
+        let defaults = Settings::default();
+        assert!(defaults.taskbar_start_button_enabled);
+        assert_eq!(defaults.taskbar_start_style, TaskbarStartStyle::BicktopLogo);
+        assert!(!defaults.custom_start_hotkey.is_enabled());
+        assert_eq!(defaults.start_motion_speed, 1.0);
+        assert_eq!(defaults.tile_reveal_speed, 1.0);
+        assert_eq!(defaults.view_switch_speed, 1.0);
+        assert_eq!(defaults.ui_motion_speed, 1.0);
+        assert!(defaults.left_rail.show_account);
+        assert!(defaults.left_rail.show_settings);
+        assert!(defaults.left_rail.show_downloads);
+        assert!(defaults.left_rail.show_start_app_list);
+
+        let hk = CustomHotkey {
+            ctrl: true,
+            alt: true,
+            shift: false,
+            win: false,
+            vk: 0x4B, // 'K'
+        };
+        assert_eq!(hk.label(), "Ctrl+Alt+K");
+        let custom = Settings {
+            custom_start_hotkey: hk,
+            start_motion_speed: 1.5,
+            tile_reveal_speed: 0.75,
+            view_switch_speed: 2.0,
+            ui_motion_speed: 1.25,
+            left_rail: LeftRailConfig {
+                show_explorer: true,
+                show_documents: true,
+                ..LeftRailConfig::default()
+            },
+            ..Settings::default()
+        };
+        let bytes = serde_json::to_vec(&custom).unwrap();
+        let parsed = parse_settings_bytes(&bytes);
+        assert_eq!(parsed.settings.custom_start_hotkey, hk);
+        assert_eq!(parsed.settings.start_motion_speed, 1.5);
+        assert_eq!(parsed.settings.tile_reveal_speed, 0.75);
+        assert_eq!(parsed.settings.view_switch_speed, 2.0);
+        assert_eq!(parsed.settings.ui_motion_speed, 1.25);
+        assert!(parsed.settings.left_rail.show_explorer);
+        assert!(parsed.settings.left_rail.show_documents);
     }
 }
 

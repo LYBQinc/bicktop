@@ -116,11 +116,7 @@ fn desktop_exposes_only_custom_background_parameters() {
             .is_none()
     );
     assert!(layout.control(SettingsControlId::BlurSlider).is_none());
-    assert!(
-        layout
-            .control(SettingsControlId::RefractionSlider)
-            .is_none()
-    );
+    assert!(layout.control(SettingsControlId::OpenFilterAxis).is_none());
 }
 
 #[test]
@@ -155,11 +151,7 @@ fn start_materials_expose_only_their_documented_secondary_parameters() {
             .is_none()
     );
     assert!(custom.control(SettingsControlId::BlurSlider).is_none());
-    assert!(
-        custom
-            .control(SettingsControlId::RefractionSlider)
-            .is_none()
-    );
+    assert!(custom.control(SettingsControlId::OpenFilterAxis).is_none());
 
     let acrylic = backdrop(Settings {
         run_mode: RunMode::Start,
@@ -178,11 +170,7 @@ fn start_materials_expose_only_their_documented_secondary_parameters() {
     );
     assert!(acrylic.control(SettingsControlId::BlurSlider).is_some());
     assert!(acrylic.control(SettingsControlId::TintSwatch(0)).is_some());
-    assert!(
-        acrylic
-            .control(SettingsControlId::RefractionSlider)
-            .is_none()
-    );
+    assert!(acrylic.control(SettingsControlId::OpenFilterAxis).is_none());
 
     let liquid = backdrop(Settings {
         run_mode: RunMode::Start,
@@ -202,14 +190,11 @@ fn start_materials_expose_only_their_documented_secondary_parameters() {
     assert!(liquid.control(SettingsControlId::BlurSlider).is_none());
     assert!(
         liquid
-            .control(SettingsControlId::TintOpacitySlider)
+            .control(SettingsControlId::FilterAxisSummary)
             .is_some()
     );
-    assert!(
-        liquid
-            .control(SettingsControlId::RefractionSlider)
-            .is_some()
-    );
+    assert!(liquid.control(SettingsControlId::OpenFilterAxis).is_some());
+    assert!(liquid.control(SettingsControlId::ResetFilterAxis).is_some());
 }
 
 #[test]

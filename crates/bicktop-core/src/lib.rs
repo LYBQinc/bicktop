@@ -8,6 +8,7 @@ pub mod collation;
 pub mod color_picker;
 pub mod context_menu;
 pub mod folder_list;
+pub mod glass_filters;
 pub mod layout;
 pub mod list_view;
 pub mod navigation;
@@ -57,6 +58,10 @@ pub use folder_list::{
     FOLDER_LIST_ROW_DIP, FOLDER_LIST_SCROLLBAR_HIT_WIDTH_DIP, FOLDER_LIST_SCROLLBAR_INSET_DIP,
     FOLDER_LIST_SCROLLBAR_MIN_THUMB_DIP, FOLDER_LIST_SCROLLBAR_WIDTH_DIP,
     FOLDER_LIST_SIDE_PADDING_DIP, FolderListLayout,
+};
+pub use glass_filters::{
+    CompiledGlassFilters, DEFAULT_IDENTITY_CURVE, GlassFilterCategory, GlassFilterKind,
+    GlassFilterLayer, GlassFilterStack, MAX_GLASS_FILTER_LAYERS, WindowCornerMask,
 };
 pub use layout::Rect;
 pub use list_view::{

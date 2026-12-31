@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::background::{BackgroundEffect, BackgroundFit, BackgroundSource};
+use crate::glass_filters::{GlassFilterStack, WindowCornerMask};
 use crate::list_view::ListSortMode;
 use crate::run_mode::{
     AnimationRefreshMode, ContextMenuScope, CustomHotkey, LeftRailConfig, RunMode, StartAnchor,
@@ -367,6 +368,8 @@ pub struct Settings {
     #[serde(default = "default_glass_glare_intensity")]
     pub glass_glare_intensity: f32,
     #[serde(default)]
+    pub glass_filters: GlassFilterStack,
+    #[serde(default)]
     pub tile_liquid_glass: bool,
     #[serde(default = "default_tile_glass_tension")]
     pub tile_glass_tension: bool,
@@ -488,6 +491,17 @@ impl Default for Settings {
             glass_blur_sigma: DEFAULT_GLASS_BLUR_SIGMA,
             glass_bevel_dip: DEFAULT_GLASS_BEVEL_DIP,
             glass_glare_intensity: DEFAULT_GLASS_GLARE_INTENSITY,
+            glass_filters: GlassFilterStack::from_legacy_params(
+                WindowCornerMask::Squircle,
+                DEFAULT_LIQUID_GLASS_RADIUS_DIP,
+                DEFAULT_GLASS_BEVEL_DIP,
+                DEFAULT_REFRACTION_STRENGTH,
+                DEFAULT_GLASS_DISPERSION,
+                DEFAULT_GLASS_BLUR_SIGMA,
+                DEFAULT_GLASS_GLARE_INTENSITY,
+                parse_hex_color(DEFAULT_GLASS_TINT_COLOR).expect("static default color"),
+                DEFAULT_GLASS_TINT_OPACITY,
+            ),
             tile_liquid_glass: DEFAULT_TILE_LIQUID_GLASS,
             tile_glass_tension: DEFAULT_TILE_GLASS_TENSION,
             tile_drag_avoidance: DEFAULT_TILE_DRAG_AVOIDANCE,
@@ -633,6 +647,21 @@ impl Settings {
             DEFAULT_GLASS_GLARE_INTENSITY,
             GLASS_GLARE_INTENSITY_LIMITS,
         );
+        if self.glass_filters.is_empty() {
+            self.glass_filters = GlassFilterStack::from_legacy_params(
+                WindowCornerMask::Squircle,
+                self.liquid_glass_radius_dip,
+                self.glass_bevel_dip,
+                self.refraction_strength,
+                self.glass_dispersion,
+                self.glass_blur_sigma,
+                self.glass_glare_intensity,
+                self.glass_tint_color,
+                self.glass_tint_opacity,
+            );
+        } else {
+            self.glass_filters.sanitize();
+        }
         self.tile_glass_refraction = sanitize_f32(
             self.tile_glass_refraction,
             DEFAULT_TILE_GLASS_REFRACTION,
@@ -736,6 +765,17 @@ impl Settings {
                 self.glass_blur_sigma = 3.0;
                 self.glass_bevel_dip = 100.0;
                 self.glass_glare_intensity = 0.05;
+                self.glass_filters = GlassFilterStack::from_legacy_params(
+                    WindowCornerMask::Squircle,
+                    self.liquid_glass_radius_dip,
+                    self.glass_bevel_dip,
+                    self.refraction_strength,
+                    self.glass_dispersion,
+                    self.glass_blur_sigma,
+                    self.glass_glare_intensity,
+                    self.glass_tint_color,
+                    self.glass_tint_opacity,
+                );
                 self.tile_liquid_glass = true;
                 self.tile_glass_tension = true;
                 self.tile_glass_refraction = 4.0;
@@ -811,6 +851,40 @@ impl Settings {
         self.taskbar_start_button_enabled = keep_taskbar_btn;
         self.sanitize();
     }
+    /// Mirrors key legacy flat fields from the active `glass_filters` stack so
+    /// older callers and presets stay coherent.
+    pub fn sync_legacy_from_glass_filters(&mut self) {
+        let compiled = self.glass_filters.compile(1.0);
+        self.liquid_glass_radius_dip = compiled.corner_radius_px;
+        self.glass_bevel_dip = compiled.bevel_px;
+        self.refraction_strength = compiled.refraction;
+        self.glass_dispersion = compiled.dispersion;
+        self.glass_blur_sigma = compiled.blur_sigma_px;
+        self.glass_glare_intensity = compiled.glare_intensity;
+        self.glass_tint_opacity = compiled.tint_opacity;
+        self.glass_tint_color = RgbColor::new(
+            (compiled.tint_rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (compiled.tint_rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (compiled.tint_rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+        );
+    }
+
+    /// Resets `glass_filters` to match the default baseline stack.
+    pub fn reset_glass_filters(&mut self) {
+        self.glass_filters = GlassFilterStack::from_legacy_params(
+            WindowCornerMask::Squircle,
+            DEFAULT_LIQUID_GLASS_RADIUS_DIP,
+            DEFAULT_GLASS_BEVEL_DIP,
+            DEFAULT_REFRACTION_STRENGTH,
+            DEFAULT_GLASS_DISPERSION,
+            DEFAULT_GLASS_BLUR_SIGMA,
+            DEFAULT_GLASS_GLARE_INTENSITY,
+            parse_hex_color(DEFAULT_GLASS_TINT_COLOR).expect("static default color"),
+            DEFAULT_GLASS_TINT_OPACITY,
+        );
+        self.sync_legacy_from_glass_filters();
+    }
+
     /// Effective animation-time multiplier. The operating system or the
     /// explicit reduce-motion preference can disable motion entirely.
     #[must_use]
@@ -1218,6 +1292,16 @@ pub fn parse_settings_bytes(bytes: &[u8]) -> LoadOutcome {
         outcome.settings.glass_glare_intensity,
         f32
     );
+    if value.get("glass_filters").is_some() {
+        field!(
+            "glass_filters",
+            outcome.settings.glass_filters,
+            GlassFilterStack
+        );
+    } else {
+        // Legacy settings file without `glass_filters`: seed from flat fields.
+        outcome.settings.glass_filters = GlassFilterStack::default();
+    }
     field!(
         "tile_liquid_glass",
         outcome.settings.tile_liquid_glass,

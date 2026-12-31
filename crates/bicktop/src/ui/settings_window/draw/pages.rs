@@ -325,8 +325,53 @@ fn draw_theme(
                 );
             }
             BackgroundEffect::Liquid => {
-                super::liquid_glass::draw_liquid_backdrop_controls(
-                    draw, text, layout, settings, accent_rgb, hovered, pressed, editing,
+                if let Some(rect) = layout.control(SettingsControlId::FilterAxisSummary) {
+                    draw.rounded(rect, 6.0, white(0.05), Some(white(0.14)));
+                    let summary = settings.glass_filters.summary_label();
+                    draw.text(
+                        text,
+                        &summary,
+                        DipRect::new(rect.x + 14.0, rect.y + 8.0, rect.width - 28.0, 20.0),
+                        12.5,
+                        WEIGHT_SEMI_BOLD,
+                        white(0.92),
+                    );
+                    let (mask, rad) = settings.glass_filters.effective_corner_mask();
+                    let detail = format!(
+                        "窗口遮罩：{} ({} px) · 含综合/基础/光学/体积/自定义调色曲线",
+                        mask.label(),
+                        rad.round() as i32
+                    );
+                    draw.text(
+                        text,
+                        &detail,
+                        DipRect::new(rect.x + 14.0, rect.y + 28.0, rect.width - 28.0, 18.0),
+                        11.5,
+                        WEIGHT_NORMAL,
+                        white(0.62),
+                    );
+                }
+                button_ctrl(
+                    draw,
+                    text,
+                    layout,
+                    SettingsControlId::OpenFilterAxis,
+                    "打开滤镜轴编辑器...",
+                    true,
+                    hovered,
+                    pressed,
+                    accent_rgb,
+                );
+                button_ctrl(
+                    draw,
+                    text,
+                    layout,
+                    SettingsControlId::ResetFilterAxis,
+                    "重置默认滤镜轴",
+                    false,
+                    hovered,
+                    pressed,
+                    accent_rgb,
                 );
             }
         }

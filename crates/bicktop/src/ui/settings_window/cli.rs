@@ -42,6 +42,23 @@ pub fn run_png_cli_from_args() -> Option<Result<(), String>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(argument) = args
         .iter()
+        .position(|value| value == "--render-filter-axis-png")
+    {
+        let path = args
+            .get(argument + 1)
+            .filter(|value| !value.starts_with("--"))
+            .map(PathBuf::from);
+        let Some(path) = path else {
+            return Some(Err("--render-filter-axis-png 需要一个输出路径".to_owned()));
+        };
+        return Some(
+            crate::ui::filter_axis_dialog::render_filter_axis_png(&path).map(|()| {
+                println!("已写出滤镜轴 PNG：{}", path.display());
+            }),
+        );
+    }
+    if let Some(argument) = args
+        .iter()
         .position(|value| value == "--render-color-picker-png")
     {
         let path = args

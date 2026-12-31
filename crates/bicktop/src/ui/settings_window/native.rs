@@ -65,10 +65,12 @@ pub(crate) fn foreground_belongs_to_settings(parent: HWND) -> bool {
     let root_owner = unsafe { GetAncestor(foreground, GA_ROOTOWNER) };
     let settings = SETTINGS_HWND.with(Cell::get);
     let picker = super::color_picker::window_handle();
+    let filter_axis = crate::ui::filter_axis_dialog::window_handle();
     [
         Some(parent),
         (settings != 0).then_some(HWND(settings as *mut c_void)),
         picker,
+        filter_axis,
     ]
     .into_iter()
     .flatten()

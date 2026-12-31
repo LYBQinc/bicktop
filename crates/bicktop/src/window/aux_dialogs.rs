@@ -13,8 +13,8 @@ use crate::ui::tile_icon_dialog::{
 };
 
 use super::{
-    WM_APP_CHECK_UPDATES, WM_APP_OPEN_CHANGELOG, WM_APP_OPEN_ONBOARDING, WM_APP_UPDATE_CHECK_DONE,
-    invalidate, schedule_pending_persist, sync_animation_timers,
+    WM_APP_CHECK_UPDATES, WM_APP_OPEN_CHANGELOG, WM_APP_OPEN_FILTER_AXIS, WM_APP_OPEN_ONBOARDING,
+    WM_APP_UPDATE_CHECK_DONE, invalidate, schedule_pending_persist, sync_animation_timers,
 };
 
 pub(super) fn try_handle(
@@ -61,6 +61,16 @@ pub(super) fn try_handle(
                 app.store.clone(),
                 true,
             ) {
+                app.status_text = error;
+                app.status_is_error = true;
+                invalidate(hwnd);
+            }
+            Some(LRESULT(0))
+        }
+        WM_APP_OPEN_FILTER_AXIS => {
+            if let Err(error) =
+                crate::ui::filter_axis_dialog::open(hwnd, app.settings.clone(), app.store.clone())
+            {
                 app.status_text = error;
                 app.status_is_error = true;
                 invalidate(hwnd);
@@ -117,6 +127,7 @@ pub(super) fn try_handle(
 }
 
 pub(super) fn close_all() {
+    crate::ui::filter_axis_dialog::close_all();
     crate::ui::import_dialog::close_all();
     crate::ui::onboarding::close_all();
     crate::ui::update_dialog::close_all();

@@ -280,6 +280,80 @@ impl LiveLiquidGlassRenderer {
             } else {
                 [0.0; 4]
             },
+            mask_params: [
+                material.compiled_filters.corner_mask.shader_code(),
+                material.compiled_filters.dimming,
+                material.compiled_filters.vignette,
+                material.compiled_filters.curve_active,
+            ],
+            basic_color1: [
+                material.compiled_filters.screen_rgb[0],
+                material.compiled_filters.screen_rgb[1],
+                material.compiled_filters.screen_rgb[2],
+                material.compiled_filters.screen_opacity,
+            ],
+            basic_color2: [
+                material.compiled_filters.saturation,
+                material.compiled_filters.contrast,
+                material.compiled_filters.temperature,
+                material.compiled_filters.mist_amount,
+            ],
+            surface_fx: [
+                material.compiled_filters.mist_softness,
+                material.compiled_filters.scratch_amount,
+                material.compiled_filters.scratch_density,
+                material.compiled_filters.scratch_angle_rad,
+            ],
+            look_weights1: material.compiled_filters.look_weights_1,
+            look_weights2: material.compiled_filters.look_weights_2,
+            vol_mosaic: [
+                material.compiled_filters.mosaic_strength,
+                material.compiled_filters.mosaic_cell_px,
+                material.compiled_filters.mosaic_bevel_ratio,
+                material.compiled_filters.mosaic_refraction,
+            ],
+            vol_pebble: [
+                material.compiled_filters.pebble_strength,
+                material.compiled_filters.pebble_scale_px,
+                material.compiled_filters.pebble_depth,
+                material.compiled_filters.pebble_smoothness,
+            ],
+            vol_lens: [
+                material.compiled_filters.lens_strength,
+                material.compiled_filters.lens_curvature,
+                material.compiled_filters.lens_radius_frac,
+                0.0,
+            ],
+            curve_master: [
+                material.compiled_filters.curve_master[1],
+                material.compiled_filters.curve_master[2],
+                material.compiled_filters.curve_master[3],
+                material.compiled_filters.curve_master[4],
+            ],
+            curve_meta: [
+                material.compiled_filters.curve_master[0],
+                material.compiled_filters.curve_r[0],
+                material.compiled_filters.curve_g[0],
+                material.compiled_filters.curve_b[0],
+            ],
+            curve_r: [
+                material.compiled_filters.curve_r[1],
+                material.compiled_filters.curve_r[2],
+                material.compiled_filters.curve_r[3],
+                material.compiled_filters.curve_r[4],
+            ],
+            curve_g: [
+                material.compiled_filters.curve_g[1],
+                material.compiled_filters.curve_g[2],
+                material.compiled_filters.curve_g[3],
+                material.compiled_filters.curve_g[4],
+            ],
+            curve_b: [
+                material.compiled_filters.curve_b[1],
+                material.compiled_filters.curve_b[2],
+                material.compiled_filters.curve_b[3],
+                material.compiled_filters.curve_b[4],
+            ],
         };
         write_cbuf(&self.context, &self.cb_params, &params)?;
 

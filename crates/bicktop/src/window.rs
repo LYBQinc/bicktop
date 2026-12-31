@@ -63,6 +63,7 @@ pub const WM_APP_SEARCH_INDEX_READY: u32 = WM_APP + 14;
 pub const WM_APP_CHECK_UPDATES: u32 = WM_APP + 40;
 pub const WM_APP_UPDATE_CHECK_DONE: u32 = WM_APP + 41;
 pub const WM_APP_OPEN_CHANGELOG: u32 = WM_APP + 42;
+pub const WM_APP_OPEN_FILTER_AXIS: u32 = WM_APP + 43;
 pub const WM_APP_COMPOSITOR_DONE: u32 = crate::presenter::compositor_motion::WM_APP_COMPOSITOR_DONE;
 const TIMER_MAINTAIN_DESKTOP: usize = 1;
 const TIMER_ANIMATION: usize = 2;

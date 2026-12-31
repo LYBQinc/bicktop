@@ -221,18 +221,14 @@ pub(super) fn build_theme(builder: &mut LayoutBuilder, settings: &Settings) {
                 builder.swatch_grid(true, SETTINGS_TINT_COLOR_PRESETS.len());
             }
             BackgroundEffect::Liquid => {
-                if !(settings.run_mode == RunMode::Start && settings.start_fullscreen) {
-                    builder.slider_row(SettingsControlId::LiquidRadiusSlider, "玻璃圆角");
-                }
-                builder.slider_row(SettingsControlId::GlassBevelSlider, "折射厚度");
-                builder.slider_row(SettingsControlId::RefractionSlider, "折射系数");
-                builder.slider_row(SettingsControlId::GlassDispersionSlider, "色散增益");
-                builder.slider_row(SettingsControlId::GlassBlurSlider, "磨砂模糊");
-                builder.slider_row(SettingsControlId::GlassGlareSlider, "高光强度");
-                builder.slider_row(SettingsControlId::TintOpacitySlider, "色调浓度");
-                builder.sub_gap();
-                builder.section("玻璃色调");
-                builder.swatch_grid(true, SETTINGS_TINT_COLOR_PRESETS.len());
+                builder.section("液态玻璃滤镜轴");
+                builder.push_control(
+                    SettingsControlId::FilterAxisSummary,
+                    DipRect::new(builder.x, builder.y, builder.content_width, 52.0),
+                );
+                builder.y += 52.0 + SUBSECTION_GAP_DIP;
+                builder.right_button(SettingsControlId::OpenFilterAxis, "打开滤镜轴编辑器...");
+                builder.right_button(SettingsControlId::ResetFilterAxis, "重置默认滤镜轴");
             }
         }
         if settings.run_mode == RunMode::Start && !settings.start_fullscreen {

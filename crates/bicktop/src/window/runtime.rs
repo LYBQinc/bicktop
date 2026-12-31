@@ -338,11 +338,12 @@ pub(super) fn system_material_parameters(app: &App) -> Option<crate::presenter::
     app.uses_system_material()
         .then(|| match app.settings.background_effect {
             bicktop_core::BackgroundEffect::Liquid => {
-                let corner_radius_px = if app.settings.start_fullscreen {
-                    0.0
-                } else {
-                    app.settings.liquid_glass_radius_dip.max(0.0) * scale
-                };
+                let mut compiled_filters = app.settings.glass_filters.compile(scale);
+                if app.settings.start_fullscreen {
+                    compiled_filters.corner_mask = bicktop_core::WindowCornerMask::Sharp;
+                    compiled_filters.corner_radius_px = 0.0;
+                }
+                let corner_radius_px = compiled_filters.corner_radius_px;
                 let (tile_lenses, drag_glass) = if app.settings.tile_liquid_glass
                     && app.view_mode == bicktop_core::ViewMode::Tiles
                     && !app.nav_panel.is_open()
@@ -380,21 +381,16 @@ pub(super) fn system_material_parameters(app: &App) -> Option<crate::presenter::
                 } else {
                     (Vec::new(), None)
                 };
-                let tint_bytes = app.settings.glass_tint_color.channels();
                 crate::presenter::BackdropMaterial {
                     is_liquid: true,
-                    blur_sigma: app.settings.glass_blur_sigma.max(0.0) * scale,
-                    refraction: app.settings.refraction_strength.max(0.0),
-                    dispersion: app.settings.glass_dispersion.max(0.0),
-                    bevel_px: app.settings.glass_bevel_dip.max(4.0) * scale,
+                    blur_sigma: compiled_filters.blur_sigma_px.max(0.0),
+                    refraction: compiled_filters.refraction.max(0.0),
+                    dispersion: compiled_filters.dispersion.max(0.0),
+                    bevel_px: compiled_filters.bevel_px.max(4.0),
                     corner_radius_px,
-                    glare_intensity: app.settings.glass_glare_intensity.max(0.0),
-                    tint_rgb: [
-                        f32::from(tint_bytes[0]) / 255.0,
-                        f32::from(tint_bytes[1]) / 255.0,
-                        f32::from(tint_bytes[2]) / 255.0,
-                    ],
-                    tint_opacity: app.settings.glass_tint_opacity.clamp(0.0, 1.0),
+                    glare_intensity: compiled_filters.glare_intensity.max(0.0),
+                    tint_rgb: compiled_filters.tint_rgb,
+                    tint_opacity: compiled_filters.tint_opacity.clamp(0.0, 1.0),
                     tile_bevel_px: app.settings.tile_glass_bevel_dip.max(4.0) * scale,
                     tile_refraction: app.settings.tile_glass_refraction.max(0.0),
                     tile_dispersion: app.settings.tile_glass_dispersion.max(0.0),
@@ -403,6 +399,7 @@ pub(super) fn system_material_parameters(app: &App) -> Option<crate::presenter::
                     tile_tint_opacity: app.settings.tile_glass_tint_opacity.clamp(0.0, 1.0),
                     tile_lenses,
                     drag_glass,
+                    compiled_filters,
                 }
             }
             _ => {
@@ -429,6 +426,7 @@ pub(super) fn system_material_parameters(app: &App) -> Option<crate::presenter::
                     tile_tint_opacity: 0.0,
                     tile_lenses: Vec::new(),
                     drag_glass: None,
+                    compiled_filters: bicktop_core::CompiledGlassFilters::default(),
                 }
             }
         })

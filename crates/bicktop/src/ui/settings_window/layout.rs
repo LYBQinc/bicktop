@@ -167,13 +167,10 @@ pub enum SettingsControlId {
     Nav(SettingsPage),
     CornerSlider,
     PanelRadiusSlider,
-    LiquidRadiusSlider,
     TransparencySlider,
-    RefractionSlider,
-    GlassDispersionSlider,
-    GlassBevelSlider,
-    GlassBlurSlider,
-    GlassGlareSlider,
+    FilterAxisSummary,
+    OpenFilterAxis,
+    ResetFilterAxis,
     TileTheme(bool),
     TileGlassTensionSwitch,
     TileDragAvoidanceSwitch,
@@ -185,7 +182,6 @@ pub enum SettingsControlId {
     TileGlassTintOpacitySlider,
     SectionToggle(SettingsSectionId),
     BlurSlider,
-    TintOpacitySlider,
     BrightnessSlider,
     BackgroundEffect(BackgroundEffect),
     WindowShadow(WindowShadowLevel),
@@ -276,15 +272,8 @@ impl SettingsControlId {
                 | Self::UiMotionSpeedSlider
                 | Self::HoverRevealSlider
                 | Self::BlurSlider
-                | Self::TintOpacitySlider
                 | Self::PanelRadiusSlider
-                | Self::LiquidRadiusSlider
                 | Self::TransparencySlider
-                | Self::RefractionSlider
-                | Self::GlassDispersionSlider
-                | Self::GlassBevelSlider
-                | Self::GlassBlurSlider
-                | Self::GlassGlareSlider
                 | Self::TileGlassRefractionSlider
                 | Self::TileGlassDispersionSlider
                 | Self::TileGlassBevelSlider
@@ -621,6 +610,8 @@ fn compute_layout(
             control.id,
             SettingsControlId::Nav(_)
                 | SettingsControlId::SearchBox
+                | SettingsControlId::SidebarCheckUpdates
+                | SettingsControlId::SidebarOnboarding
                 | SettingsControlId::ToggleTrayIcon
                 | SettingsControlId::Exit
         ) {

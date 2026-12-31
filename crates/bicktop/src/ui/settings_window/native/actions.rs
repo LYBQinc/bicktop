@@ -4,11 +4,10 @@ use std::time::{Duration, Instant};
 
 use bicktop_core::{
     ANIMATION_SPEED_LIMITS, BACKGROUND_TRANSPARENCY_LIMITS, BLUR_SIGMA_LIMITS, BackgroundEffect,
-    BackgroundSource, GLASS_TINT_OPACITY_LIMITS, GROUP_GAP_LIMITS, GROUP_UNITS_MAX,
-    GROUP_UNITS_MIN, HOVER_REVEAL_INTENSITY_LIMITS, LIST_SORT_MODES, PANEL_RADIUS_LIMITS,
-    REFRACTION_STRENGTH_LIMITS, RgbColor, SETTINGS_BACKGROUND_COLOR_PRESETS,
-    SETTINGS_THEME_COLOR_PRESETS, SETTINGS_TINT_COLOR_PRESETS, Settings, TILE_CORNER_RADIUS_LIMITS,
-    TILE_GAP_LIMITS, TILE_OPACITY_LIMITS, TILE_SCALE_LIMITS,
+    BackgroundSource, GROUP_GAP_LIMITS, GROUP_UNITS_MAX, GROUP_UNITS_MIN,
+    HOVER_REVEAL_INTENSITY_LIMITS, LIST_SORT_MODES, PANEL_RADIUS_LIMITS, RgbColor,
+    SETTINGS_BACKGROUND_COLOR_PRESETS, SETTINGS_THEME_COLOR_PRESETS, SETTINGS_TINT_COLOR_PRESETS,
+    Settings, TILE_CORNER_RADIUS_LIMITS, TILE_GAP_LIMITS, TILE_OPACITY_LIMITS, TILE_SCALE_LIMITS,
 };
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Com::{
@@ -119,41 +118,6 @@ impl SettingsWindowState {
                     BACKGROUND_TRANSPARENCY_LIMITS.1,
                     fraction,
                 );
-            }
-            SettingsControlId::TintOpacitySlider => {
-                self.settings.glass_tint_opacity = window::lerp_limits(
-                    GLASS_TINT_OPACITY_LIMITS.0,
-                    GLASS_TINT_OPACITY_LIMITS.1,
-                    fraction,
-                );
-            }
-            SettingsControlId::RefractionSlider => {
-                self.settings.refraction_strength = window::lerp_limits(
-                    REFRACTION_STRENGTH_LIMITS.0,
-                    REFRACTION_STRENGTH_LIMITS.1,
-                    fraction,
-                );
-            }
-            SettingsControlId::LiquidRadiusSlider => {
-                let (lo, hi) = bicktop_core::LIQUID_GLASS_RADIUS_LIMITS;
-                self.settings.liquid_glass_radius_dip =
-                    window::lerp_limits(lo, hi, fraction).round();
-            }
-            SettingsControlId::GlassDispersionSlider => {
-                let (lo, hi) = bicktop_core::GLASS_DISPERSION_LIMITS;
-                self.settings.glass_dispersion = window::lerp_limits(lo, hi, fraction);
-            }
-            SettingsControlId::GlassBevelSlider => {
-                let (lo, hi) = bicktop_core::GLASS_BEVEL_DIP_LIMITS;
-                self.settings.glass_bevel_dip = window::lerp_limits(lo, hi, fraction).round();
-            }
-            SettingsControlId::GlassBlurSlider => {
-                let (lo, hi) = bicktop_core::GLASS_BLUR_SIGMA_LIMITS;
-                self.settings.glass_blur_sigma = window::lerp_limits(lo, hi, fraction).round();
-            }
-            SettingsControlId::GlassGlareSlider => {
-                let (lo, hi) = bicktop_core::GLASS_GLARE_INTENSITY_LIMITS;
-                self.settings.glass_glare_intensity = window::lerp_limits(lo, hi, fraction);
             }
             SettingsControlId::TileGlassRefractionSlider => {
                 let (lo, hi) = bicktop_core::TILE_GLASS_REFRACTION_LIMITS;
@@ -522,6 +486,14 @@ impl SettingsWindowState {
             }
             SettingsControlId::OpenChangelog => {
                 self.post_parent(crate::window::WM_APP_OPEN_CHANGELOG);
+            }
+            SettingsControlId::OpenFilterAxis => {
+                self.post_parent(crate::window::WM_APP_OPEN_FILTER_AXIS);
+            }
+            SettingsControlId::ResetFilterAxis => {
+                self.settings.reset_glass_filters();
+                self.save_and_notify();
+                self.set_title("Bicktop 设置 · 已重置默认液态玻璃滤镜轴");
             }
             SettingsControlId::OpenOnboarding => {
                 self.post_parent(crate::window::WM_APP_OPEN_ONBOARDING);

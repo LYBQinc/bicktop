@@ -247,8 +247,61 @@ impl App {
                 }
             }
         }
+        self.append_start_tree_icon_requests(&mut requests);
         self.append_sys_search_icon_requests(&mut requests);
         requests
+    }
+
+    fn append_start_tree_icon_requests(&self, requests: &mut Vec<IconRequestSpec>) {
+        if self.view_mode != ViewMode::Tiles || self.start_app_tree.is_empty() {
+            return;
+        }
+        let geometry = self.geometry();
+        let Some(bounds) = geometry.start_app_tree_bounds else {
+            return;
+        };
+        let scale = geometry.scale.max(0.1);
+        let view_h_dip = (bounds.bottom - bounds.top).max(0) as f32 / scale;
+        let scroll_min = self
+            .start_tree_scroll_dip
+            .min(self.start_tree_scroll_target_dip)
+            .max(0.0);
+        let scroll_max = self
+            .start_tree_scroll_dip
+            .max(self.start_tree_scroll_target_dip)
+            .max(0.0);
+        let min_y = scroll_min - 240.0;
+        let max_y = scroll_max + view_h_dip + 240.0;
+        let bucket = icon_pixel_bucket(24.0, self.scale);
+        let (rows, _) = self.start_tree_rows();
+        for row in rows {
+            if row.y_dip + row.height_dip < min_y || row.y_dip > max_y {
+                continue;
+            }
+            if let StartAppRowKind::App { item, .. } = row.kind {
+                requests.push(IconRequestSpec::new(&item.target, item.kind, bucket));
+            }
+        }
+    }
+
+    /// Smooth [0..1] opacity multiplier for Liquid Glass tile lenses when a
+    /// Start Menu flyout (`Account`, `Power`, `Search`) opens or closes.
+    #[must_use]
+    pub fn tile_glass_alpha(&self) -> f32 {
+        let alpha = if self.nav_panel.is_open() {
+            1.0 - bicktop_core::nav_panel_enter_opacity(
+                self.nav_panel_elapsed_ms,
+                self.nav_panel_duration_ms,
+            )
+        } else if self.closing_nav_panel.is_some() {
+            1.0 - bicktop_core::nav_panel_exit_opacity(
+                self.nav_panel_elapsed_ms,
+                self.nav_panel_duration_ms,
+            )
+        } else {
+            1.0
+        };
+        alpha.clamp(0.0, 1.0)
     }
 
     #[must_use]

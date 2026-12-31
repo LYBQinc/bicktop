@@ -246,7 +246,7 @@ impl LiveLiquidGlassRenderer {
                 material.tile_glare_intensity.max(0.0),
                 material.tile_tint_opacity.clamp(0.0, 1.0),
                 motion.pivot_y,
-                0.0,
+                material.tile_glass_alpha.clamp(0.0, 1.0),
             ],
             motion_info: [
                 motion.offset_y,

@@ -287,6 +287,7 @@ impl SettingsWindowState {
             }
             SettingsControlId::BackgroundEffect(effect) => {
                 self.settings.select_background_effect(effect);
+                self.clamp_scroll();
                 self.save_and_notify();
             }
             SettingsControlId::BackgroundSource(source) => {
@@ -486,14 +487,6 @@ impl SettingsWindowState {
             }
             SettingsControlId::OpenChangelog => {
                 self.post_parent(crate::window::WM_APP_OPEN_CHANGELOG);
-            }
-            SettingsControlId::OpenFilterAxis => {
-                self.post_parent(crate::window::WM_APP_OPEN_FILTER_AXIS);
-            }
-            SettingsControlId::ResetFilterAxis => {
-                self.settings.reset_glass_filters();
-                self.save_and_notify();
-                self.set_title("Bicktop 设置 · 已重置默认液态玻璃滤镜轴");
             }
             SettingsControlId::OpenOnboarding => {
                 self.post_parent(crate::window::WM_APP_OPEN_ONBOARDING);

@@ -21,7 +21,7 @@ cbuffer GlassParams : register(b0) {
     float4 optical2;      // x = blurSigmaPx, y = glareIntensity, z = tileCount, w = unused
     float4 tintColor;     // rgb = tint color, a = panel tintOpacity
     float4 tileOptical1;  // x = tileBevelPx, y = tileRefraction, z = tileDispersion, w = tileBlurPx
-    float4 tileOptical2;  // x = tileGlare, y = tileTintOpacity, z = pivotY, w = unused
+    float4 tileOptical2;  // x = tileGlare, y = tileTintOpacity, z = pivotY, w = tileGlassAlpha
     float4 motionInfo;    // x = offsetYPx, y = scaleX, z = scaleY, w = opticalBoost
     float4 dragBounds;    // xy = top-left px in panel, zw = size px (0 when inactive)
     float4 dragParams;    // x = cornerRadiusPx, y = tensionMode, z = smoothKPx, w = mergeActive
@@ -863,7 +863,10 @@ float4 ps_main(VSOut input) : SV_Target {
         }
     }
 
-    // 6. Deforming soft drop shadow outside tile contour.
+    // 6. Deforming soft drop shadow outside tile contour (smoothly faded with flyouts).
+    float tileGlassAlpha = saturate(tileOptical2.w);
+    tileShadow *= tileGlassAlpha;
+    tileAA *= tileGlassAlpha;
     if (tileShadow > 0.001) {
         col *= (1.0 - tileShadow);
     }

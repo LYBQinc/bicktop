@@ -35,6 +35,7 @@ pub(super) fn paint_settings(hwnd: HWND) {
             presets: &state.presets,
             preset_name_draft: &state.preset_name_draft,
             preset_name_focused: state.preset_name_focused,
+            filter_axis: Some(&state.filter_axis),
         },
     );
     if let Ok(mut frame) = rendered {
@@ -60,6 +61,7 @@ pub(super) fn paint_settings(hwnd: HWND) {
                         presets: &state.presets,
                         preset_name_draft: &state.preset_name_draft,
                         preset_name_focused: state.preset_name_focused,
+                        filter_axis: Some(&state.filter_axis),
                     },
                 )
                 && let Ok(blended) =
@@ -96,6 +98,7 @@ pub(super) fn paint_settings(hwnd: HWND) {
                         presets: &state.presets,
                         preset_name_draft: &state.preset_name_draft,
                         preset_name_focused: state.preset_name_focused,
+                        filter_axis: Some(&state.filter_axis),
                     },
                 )
                 && let Ok(blended) =

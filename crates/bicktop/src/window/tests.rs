@@ -30,7 +30,7 @@ fn sparse_timer_reschedules_on_missing_or_material_deadline_changes() {
 fn wm_app_message_ids_are_pairwise_unique() {
     use std::collections::HashSet;
 
-    let ids: [(&str, u32); 27] = [
+    let ids: [(&str, u32); 26] = [
         ("WM_APP_TOGGLE_MODE", WM_APP_TOGGLE_MODE),
         ("WM_APP_ICONS", WM_APP_ICONS),
         ("WM_APP_FOLDERS", WM_APP_FOLDERS),
@@ -49,7 +49,6 @@ fn wm_app_message_ids_are_pairwise_unique() {
         ("WM_APP_CHECK_UPDATES", WM_APP_CHECK_UPDATES),
         ("WM_APP_UPDATE_CHECK_DONE", WM_APP_UPDATE_CHECK_DONE),
         ("WM_APP_OPEN_CHANGELOG", WM_APP_OPEN_CHANGELOG),
-        ("WM_APP_OPEN_FILTER_AXIS", WM_APP_OPEN_FILTER_AXIS),
         ("WM_APP_START_TREE_READY", WM_APP_START_TREE_READY),
         (
             "WM_APP_TILE_COLOR_PREVIEW",

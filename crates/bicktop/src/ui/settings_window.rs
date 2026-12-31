@@ -1,6 +1,7 @@
 mod cli;
 mod color_picker;
 mod draw;
+mod filter_axis;
 mod layout;
 mod native;
 mod search;

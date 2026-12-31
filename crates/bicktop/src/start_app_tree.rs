@@ -87,7 +87,12 @@ fn is_shortcut_file(path: &Path) -> bool {
 
 fn should_skip_shortcut(stem: &str) -> bool {
     let lower = stem.to_lowercase();
-    lower.contains("uninstall") || lower.contains("卸载")
+    lower.contains("uninstall")
+        || lower.contains("卸载")
+        || matches!(
+            lower.as_str(),
+            "administrative tools" | "windows administrative tools" | "管理工具"
+        )
 }
 
 fn should_skip_folder(name: &str) -> bool {
@@ -121,11 +126,11 @@ fn scan_shortcuts_in_dir(
                 continue;
             }
             let target = path.to_string_lossy().into_owned();
+            let title_key = title.to_lowercase();
             let norm = target.to_lowercase();
-            if !seen_targets.insert(norm) {
+            if !seen_targets.insert(norm) || !seen_titles.insert(title_key) {
                 continue;
             }
-            seen_titles.insert(title.to_lowercase());
             out.push((
                 StartAppItem {
                     title: title.to_owned(),

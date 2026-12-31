@@ -750,6 +750,15 @@ impl App {
         smooth_scroll_is_active(self.scroll_dip, self.scroll_target_dip)
             || (self.rail_expanded_target && self.rail_expand_progress < 0.999)
             || (!self.rail_expanded_target && self.rail_expand_progress > 0.001)
+            || (!self.rail_expanded_target
+                && self.context_menu.is_none()
+                && self.active_tile_drag.is_none()
+                && self.active_group_drag.is_none()
+                && (self.hovered_rail_item.is_some()
+                    || self
+                        .geometry()
+                        .rail_layout
+                        .collapsed_contains(self.pointer_x, self.pointer_y)))
             || (self.rail_hover_dwell_ms > 0 && self.rail_hover_dwell_ms < 180)
             || smooth_scroll_is_active(
                 self.start_tree_scroll_dip,
@@ -818,6 +827,15 @@ impl App {
                     < self.scaled_animation_duration(NAV_RAIL_PRESS_MS))
             || (self.rail_expanded_target && self.rail_expand_progress < 0.999)
             || (!self.rail_expanded_target && self.rail_expand_progress > 0.001)
+            || (!self.rail_expanded_target
+                && self.context_menu.is_none()
+                && self.active_tile_drag.is_none()
+                && self.active_group_drag.is_none()
+                && (self.hovered_rail_item.is_some()
+                    || self
+                        .geometry()
+                        .rail_layout
+                        .collapsed_contains(self.pointer_x, self.pointer_y)))
             || (self.rail_hover_dwell_ms > 0 && self.rail_hover_dwell_ms < 180)
             || smooth_scroll_is_active(
                 self.start_tree_scroll_dip,

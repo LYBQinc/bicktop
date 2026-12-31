@@ -10,8 +10,11 @@ pub enum SettingsSectionId {
     SystemLeftRail,
     // 主题
     ThemeAccent,
-    ThemeBackdrop,
-    ThemeTiles,
+    ThemeBackdropMaterial,
+    ThemeBackdropParams,
+    ThemeWindowShadow,
+    ThemeTileMaterial,
+    ThemeTileParams,
     // 磁贴行为
     TilesGrid,
     TilesInteraction,
@@ -30,7 +33,8 @@ pub enum SettingsSectionId {
     ConfigStorage,
     ConfigBackup,
     // 任务栏托管
-    TaskbarStartButton,
+    TaskbarStartStyle,
+    TaskbarStartColor,
     TaskbarAppearance,
     // 关于
     AboutInfo,
@@ -53,8 +57,11 @@ impl SettingsSectionId {
             Self::SystemContextMenu => "资源管理器右键「导入至 Bicktop」",
             Self::SystemLeftRail => "左栏快捷按钮与开始列表",
             Self::ThemeAccent => "强调色",
-            Self::ThemeBackdrop => "背板主题",
-            Self::ThemeTiles => "磁贴主题",
+            Self::ThemeBackdropMaterial => "背板材质",
+            Self::ThemeBackdropParams => "材质参数与滤镜轴",
+            Self::ThemeWindowShadow => "窗口边缘阴影",
+            Self::ThemeTileMaterial => "磁贴材质模式",
+            Self::ThemeTileParams => "磁贴外观参数",
             Self::TilesGrid => "网格与布局",
             Self::TilesInteraction => "拖动、避让与张力",
             Self::TilesDefaultSize => "默认磁贴尺寸",
@@ -68,7 +75,8 @@ impl SettingsSectionId {
             Self::ConfigSync => "桌面与开始屏幕同步",
             Self::ConfigStorage => "配置文件位置",
             Self::ConfigBackup => "配置备份与重置",
-            Self::TaskbarStartButton => "开始按钮托管与样式",
+            Self::TaskbarStartStyle => "开始按钮样式",
+            Self::TaskbarStartColor => "开始按钮配色",
             Self::TaskbarAppearance => "任务栏背景外观",
             Self::AboutInfo => "关于 Bicktop",
             Self::AboutUpdatePrefs => "更新与弹窗设置",
@@ -167,15 +175,15 @@ pub(super) fn build_theme(builder: &mut LayoutBuilder, settings: &Settings) {
         builder.end_group();
     }
 
-    if builder.collapsible_section(SettingsSectionId::ThemeBackdrop) {
-        let desktop = settings.run_mode == RunMode::Desktop;
-        if !desktop {
-            builder.section("背板材质");
-            for effect in BackgroundEffect::ALL {
-                builder.choice_row(SettingsControlId::BackgroundEffect(effect), effect.label());
-            }
-            builder.sub_gap();
+    builder.section("背板主题");
+    let desktop = settings.run_mode == RunMode::Desktop;
+    if !desktop && builder.collapsible_section(SettingsSectionId::ThemeBackdropMaterial) {
+        for effect in BackgroundEffect::ALL {
+            builder.choice_row(SettingsControlId::BackgroundEffect(effect), effect.label());
         }
+        builder.end_group();
+    }
+    if builder.collapsible_section(SettingsSectionId::ThemeBackdropParams) {
         let effect = if desktop {
             BackgroundEffect::Custom
         } else {
@@ -221,30 +229,33 @@ pub(super) fn build_theme(builder: &mut LayoutBuilder, settings: &Settings) {
                 builder.swatch_grid(true, SETTINGS_TINT_COLOR_PRESETS.len());
             }
             BackgroundEffect::Liquid => {
-                builder.section("液态玻璃滤镜轴");
+                let h = super::super::filter_axis::STUDIO_HEIGHT_DIP;
                 builder.push_control(
-                    SettingsControlId::FilterAxisSummary,
-                    DipRect::new(builder.x, builder.y, builder.content_width, 52.0),
+                    SettingsControlId::FilterAxisStudio,
+                    DipRect::new(builder.x, builder.y, builder.content_width, h),
                 );
-                builder.y += 52.0 + SUBSECTION_GAP_DIP;
-                builder.right_button(SettingsControlId::OpenFilterAxis, "打开滤镜轴编辑器...");
-                builder.right_button(SettingsControlId::ResetFilterAxis, "重置默认滤镜轴");
-            }
-        }
-        if settings.run_mode == RunMode::Start && !settings.start_fullscreen {
-            builder.sub_gap();
-            builder.section("窗口边缘阴影");
-            for level in WindowShadowLevel::ALL {
-                builder.choice_row(SettingsControlId::WindowShadow(level), level.label());
+                builder.y += h + ROW_GAP_DIP;
             }
         }
         builder.end_group();
     }
+    if settings.run_mode == RunMode::Start
+        && !settings.start_fullscreen
+        && builder.collapsible_section(SettingsSectionId::ThemeWindowShadow)
+    {
+        for level in WindowShadowLevel::ALL {
+            builder.choice_row(SettingsControlId::WindowShadow(level), level.label());
+        }
+        builder.end_group();
+    }
 
-    if builder.collapsible_section(SettingsSectionId::ThemeTiles) {
+    builder.section("磁贴主题");
+    if builder.collapsible_section(SettingsSectionId::ThemeTileMaterial) {
         builder.choice_row(SettingsControlId::TileTheme(false), "亚克力磁贴");
         builder.choice_row(SettingsControlId::TileTheme(true), "液态玻璃磁贴");
-        builder.sub_gap();
+        builder.end_group();
+    }
+    if builder.collapsible_section(SettingsSectionId::ThemeTileParams) {
         if !settings.tile_liquid_glass {
             builder.slider_row(SettingsControlId::TileOpacitySlider, "磁贴不透明度");
             builder.slider_row(SettingsControlId::CornerSlider, "磁贴圆角");
@@ -420,31 +431,31 @@ pub(super) fn build_config_and_sync(
 }
 
 pub(super) fn build_taskbar_host(builder: &mut LayoutBuilder, settings: &Settings) {
-    if builder.collapsible_section(SettingsSectionId::TaskbarStartButton) {
-        builder.switch_row(
-            SettingsControlId::TaskbarStartButtonSwitch,
-            "托管左下角 Windows 开始按钮",
-            Some("直接替换左下角原生开始图标；左键呼出 Bicktop，右键保留系统 Win+X"),
-        );
-        builder.sub_gap();
-        builder.section("开始按钮样式");
+    builder.section("开始按钮托管");
+    builder.switch_row(
+        SettingsControlId::TaskbarStartButtonSwitch,
+        "托管左下角 Windows 开始按钮",
+        Some("直接替换左下角原生开始图标；左键呼出 Bicktop，右键保留系统 Win+X"),
+    );
+    builder.sub_gap();
+    if builder.collapsible_section(SettingsSectionId::TaskbarStartStyle) {
         for style in TaskbarStartStyle::ALL {
             builder.choice_row(SettingsControlId::TaskbarStartStyle(style), style.label());
         }
-        if settings.taskbar_start_style.supports_custom_color() {
+        builder.end_group();
+    }
+    if settings.taskbar_start_style.supports_custom_color()
+        && builder.collapsible_section(SettingsSectionId::TaskbarStartColor)
+    {
+        for mode in TaskbarStartColorMode::ALL {
+            builder.choice_row(SettingsControlId::TaskbarStartColorMode(mode), mode.label());
+        }
+        if settings.taskbar_start_color_mode == TaskbarStartColorMode::Custom {
             builder.sub_gap();
-            builder.section("开始按钮配色");
-            for mode in TaskbarStartColorMode::ALL {
-                builder.choice_row(SettingsControlId::TaskbarStartColorMode(mode), mode.label());
-            }
-            if settings.taskbar_start_color_mode == TaskbarStartColorMode::Custom {
-                builder.sub_gap();
-                builder.taskbar_start_swatch_grid(SETTINGS_THEME_COLOR_PRESETS.len());
-            }
+            builder.taskbar_start_swatch_grid(SETTINGS_THEME_COLOR_PRESETS.len());
         }
         builder.end_group();
     }
-
     if builder.collapsible_section(SettingsSectionId::TaskbarAppearance) {
         for appearance in TaskbarAppearance::ALL {
             builder.choice_row(

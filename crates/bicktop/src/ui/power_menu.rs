@@ -3,7 +3,7 @@
 use bicktop_core::{AccountCommand, NAV_POWER_ROW_DIP, PowerCommand};
 use windows::Win32::Foundation::RECT;
 
-pub const WIN10_FLYOUT_WIDTH_DIP: f32 = 236.0;
+pub const WIN10_FLYOUT_WIDTH_DIP: f32 = bicktop_core::NAV_RAIL_EXPANDED_WIDTH_DIP;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlyoutMenuGeometry {
@@ -111,7 +111,7 @@ mod tests {
         assert!(menu.is_above_button());
         assert_eq!(menu.panel.left, 0);
         assert_eq!(menu.panel.bottom, 752);
-        assert_eq!(menu.panel.right - menu.panel.left, 236);
+        assert_eq!(menu.panel.right - menu.panel.left, 220);
         assert_eq!(menu.row_count, 4);
         assert_eq!(menu.row_at(80, 600), Some(0));
         assert_eq!(menu.row_at(80, 640), Some(1));

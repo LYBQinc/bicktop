@@ -731,25 +731,25 @@ pub(super) fn draw_taskbar_host(
     pressed: Option<SettingsControlId>,
 ) {
     use crate::ui::settings_window::layout::SettingsSectionId;
+    switch_ctrl(
+        draw,
+        layout,
+        SettingsControlId::TaskbarStartButtonSwitch,
+        settings.taskbar_start_button_enabled,
+        hovered,
+        pressed,
+        accent_rgb,
+    );
     if super::liquid_glass::draw_section_header(
         draw,
         text,
         layout,
-        SettingsSectionId::TaskbarStartButton,
+        SettingsSectionId::TaskbarStartStyle,
         expanded_sections,
         hovered,
         pressed,
         accent_rgb,
     ) {
-        switch_ctrl(
-            draw,
-            layout,
-            SettingsControlId::TaskbarStartButtonSwitch,
-            settings.taskbar_start_button_enabled,
-            hovered,
-            pressed,
-            accent_rgb,
-        );
         for style in bicktop_core::TaskbarStartStyle::ALL {
             choice(
                 draw,
@@ -763,50 +763,61 @@ pub(super) fn draw_taskbar_host(
                 accent_rgb,
             );
         }
-        if settings.taskbar_start_style.supports_custom_color() {
-            for mode in bicktop_core::TaskbarStartColorMode::ALL {
-                choice(
-                    draw,
-                    text,
-                    layout,
-                    settings.taskbar_start_color_mode == mode,
-                    SettingsControlId::TaskbarStartColorMode(mode),
-                    mode.label(),
-                    hovered,
-                    pressed,
-                    accent_rgb,
-                );
-            }
-            if settings.taskbar_start_color_mode == bicktop_core::TaskbarStartColorMode::Custom {
-                let selected = settings.taskbar_start_custom_color.channels();
-                for (index, preset) in bicktop_core::SETTINGS_THEME_COLOR_PRESETS
-                    .iter()
-                    .enumerate()
-                {
-                    let id = SettingsControlId::TaskbarStartSwatch(index);
-                    if let Some(rect) = layout.control(id) {
-                        let outline = if *preset == selected {
-                            white(0.95)
-                        } else if hovered == Some(id) {
-                            white(0.65)
-                        } else {
-                            white(0.20)
-                        };
-                        draw.rounded(rect, 4.0, rgba(*preset, 1.0), Some(outline));
-                    }
+    }
+    if settings.taskbar_start_style.supports_custom_color()
+        && super::liquid_glass::draw_section_header(
+            draw,
+            text,
+            layout,
+            SettingsSectionId::TaskbarStartColor,
+            expanded_sections,
+            hovered,
+            pressed,
+            accent_rgb,
+        )
+    {
+        for mode in bicktop_core::TaskbarStartColorMode::ALL {
+            choice(
+                draw,
+                text,
+                layout,
+                settings.taskbar_start_color_mode == mode,
+                SettingsControlId::TaskbarStartColorMode(mode),
+                mode.label(),
+                hovered,
+                pressed,
+                accent_rgb,
+            );
+        }
+        if settings.taskbar_start_color_mode == bicktop_core::TaskbarStartColorMode::Custom {
+            let selected = settings.taskbar_start_custom_color.channels();
+            for (index, preset) in bicktop_core::SETTINGS_THEME_COLOR_PRESETS
+                .iter()
+                .enumerate()
+            {
+                let id = SettingsControlId::TaskbarStartSwatch(index);
+                if let Some(rect) = layout.control(id) {
+                    let outline = if *preset == selected {
+                        white(0.95)
+                    } else if hovered == Some(id) {
+                        white(0.65)
+                    } else {
+                        white(0.20)
+                    };
+                    draw.rounded(rect, 4.0, rgba(*preset, 1.0), Some(outline));
                 }
-                button_ctrl(
-                    draw,
-                    text,
-                    layout,
-                    SettingsControlId::CustomColor(ColorPickerTarget::TaskbarStart),
-                    "自定义颜色...",
-                    false,
-                    hovered,
-                    pressed,
-                    accent_rgb,
-                );
             }
+            button_ctrl(
+                draw,
+                text,
+                layout,
+                SettingsControlId::CustomColor(ColorPickerTarget::TaskbarStart),
+                "自定义颜色...",
+                false,
+                hovered,
+                pressed,
+                accent_rgb,
+            );
         }
     }
     if super::liquid_glass::draw_section_header(

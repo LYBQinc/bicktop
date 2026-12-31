@@ -88,11 +88,13 @@ impl App {
             return changed;
         }
         if let Some(press) = self.pressed.as_ref() {
+            const TILE_DRAG_HOLD_MS: u32 = 200;
             let threshold =
                 bicktop_core::tile_ui::DRAG_START_DISTANCE_DIP * self.geometry().scale.max(0.1);
             let delta_x = (x - press.start_x) as f32;
             let delta_y = (y - press.start_y) as f32;
-            if delta_x * delta_x + delta_y * delta_y > threshold * threshold
+            if press.elapsed_ms >= TILE_DRAG_HOLD_MS
+                && delta_x * delta_x + delta_y * delta_y > threshold * threshold
                 && self.begin_tile_drag_from_press()
             {
                 return true;
@@ -619,6 +621,7 @@ impl App {
             if wheel_delta % 120 != 0 || self.animation_scale() <= 0.0 {
                 self.start_tree_scroll_dip = next;
             }
+            self.sync_visible_icons();
             return changed;
         }
         if self.view_mode != ViewMode::Tiles {

@@ -37,6 +37,7 @@ pub(super) fn dispatch_app_message(hwnd: HWND, app: &mut App, message: u32) -> O
                 app.start_app_tree = groups;
                 app.start_tree_scroll_dip = 0.0;
                 app.start_tree_scroll_target_dip = 0.0;
+                app.sync_visible_icons();
                 invalidate(hwnd);
             }
         }

@@ -344,9 +344,10 @@ pub(super) fn system_material_parameters(app: &App) -> Option<crate::presenter::
                     compiled_filters.corner_radius_px = 0.0;
                 }
                 let corner_radius_px = compiled_filters.corner_radius_px;
+                let tile_glass_alpha = app.tile_glass_alpha();
                 let (tile_lenses, drag_glass) = if app.settings.tile_liquid_glass
                     && app.view_mode == bicktop_core::ViewMode::Tiles
-                    && !app.nav_panel.is_open()
+                    && tile_glass_alpha > 0.005
                 {
                     let grid = app.geometry().grid;
                     let radius_px = app.settings.tile_corner_radius_dip.max(0.0) * scale;
@@ -397,6 +398,7 @@ pub(super) fn system_material_parameters(app: &App) -> Option<crate::presenter::
                     tile_blur_sigma: app.settings.tile_glass_blur_sigma.max(0.0) * scale,
                     tile_glare_intensity: app.settings.tile_glass_glare_intensity.max(0.0),
                     tile_tint_opacity: app.settings.tile_glass_tint_opacity.clamp(0.0, 1.0),
+                    tile_glass_alpha,
                     tile_lenses,
                     drag_glass,
                     compiled_filters,
@@ -424,6 +426,7 @@ pub(super) fn system_material_parameters(app: &App) -> Option<crate::presenter::
                     tile_blur_sigma: 0.0,
                     tile_glare_intensity: 0.0,
                     tile_tint_opacity: 0.0,
+                    tile_glass_alpha: 0.0,
                     tile_lenses: Vec::new(),
                     drag_glass: None,
                     compiled_filters: bicktop_core::CompiledGlassFilters::default(),

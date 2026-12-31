@@ -49,6 +49,7 @@ pub struct SettingsRenderState<'a> {
     pub presets: &'a [bicktop_core::ConfigPreset],
     pub preset_name_draft: &'a str,
     pub preset_name_focused: bool,
+    pub filter_axis: Option<&'a super::filter_axis::EmbeddedFilterAxisState>,
 }
 
 impl<'a> Drawing<'a> {
@@ -266,6 +267,7 @@ pub fn render_settings_frame(
             state.presets,
             state.preset_name_draft,
             state.preset_name_focused,
+            state.filter_axis,
         );
     }
     unsafe {

@@ -60,6 +60,14 @@ impl App {
         self.pressed_power_row = None;
         self.hovered_account_row = None;
         self.pressed_account_row = None;
+        if !self
+            .geometry()
+            .rail_layout
+            .contains(self.pointer_x, self.pointer_y)
+        {
+            self.rail_hover_dwell_ms = 0;
+            self.rail_expanded_target = false;
+        }
         self.shell_focus_target = ShellFocusTarget::Canvas;
         self.letter_index_open = false;
         changed
@@ -422,6 +430,7 @@ impl App {
                 self.start_tree_scroll_target_dip =
                     self.start_tree_scroll_target_dip.clamp(0.0, max);
                 self.start_tree_scroll_dip = self.start_tree_scroll_dip.clamp(0.0, max);
+                self.sync_visible_icons();
                 true
             }
             StartAppRowKind::App { item, .. } => {
@@ -549,6 +558,7 @@ impl App {
         let geometry = self.geometry();
         if let Some(item) = self.pressed_rail_item.take() {
             if geometry.rail_item_at(x, y) == Some(item) {
+                self.keyboard_focus_visible = false;
                 let _ = self.activate_rail_item(item);
                 if self.nav_panel == NavPanel::Closed && item != RailItem::Settings {
                     self.hovered_rail_item = Some(item);

@@ -51,11 +51,9 @@ pub fn run_png_cli_from_args() -> Option<Result<(), String>> {
         let Some(path) = path else {
             return Some(Err("--render-filter-axis-png 需要一个输出路径".to_owned()));
         };
-        return Some(
-            crate::ui::filter_axis_dialog::render_filter_axis_png(&path).map(|()| {
-                println!("已写出滤镜轴 PNG：{}", path.display());
-            }),
-        );
+        return Some(super::filter_axis::render_standalone_png(&path).map(|()| {
+            println!("已写出滤镜轴 PNG：{}", path.display());
+        }));
     }
     if let Some(argument) = args
         .iter()

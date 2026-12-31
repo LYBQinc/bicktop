@@ -27,6 +27,7 @@ pub(super) fn draw_controls(
     presets: &[bicktop_core::ConfigPreset],
     preset_name_draft: &str,
     preset_name_focused: bool,
+    filter_axis: Option<&crate::ui::settings_window::filter_axis::EmbeddedFilterAxisState>,
 ) {
     match layout.page {
         SettingsPage::ModeAndSummon => draw_mode_and_summon(
@@ -51,6 +52,7 @@ pub(super) fn draw_controls(
             hovered,
             pressed,
             editing_slider,
+            filter_axis,
         ),
         SettingsPage::TilesAndLayout => draw_tiles(
             draw,
@@ -131,6 +133,7 @@ fn draw_theme(
     hovered: Option<SettingsControlId>,
     pressed: Option<SettingsControlId>,
     editing: Option<(SettingsControlId, &str)>,
+    filter_axis: Option<&crate::ui::settings_window::filter_axis::EmbeddedFilterAxisState>,
 ) {
     use crate::ui::settings_window::layout::SettingsSectionId;
     if super::liquid_glass::draw_section_header(
@@ -166,32 +169,43 @@ fn draw_theme(
         );
     }
 
+    let desktop = settings.run_mode == bicktop_core::RunMode::Desktop;
+    if !desktop
+        && super::liquid_glass::draw_section_header(
+            draw,
+            text,
+            layout,
+            SettingsSectionId::ThemeBackdropMaterial,
+            expanded_sections,
+            hovered,
+            pressed,
+            accent_rgb,
+        )
+    {
+        for effect in BackgroundEffect::ALL {
+            choice(
+                draw,
+                text,
+                layout,
+                settings.background_effect == effect,
+                SettingsControlId::BackgroundEffect(effect),
+                effect.label(),
+                hovered,
+                pressed,
+                accent_rgb,
+            );
+        }
+    }
     if super::liquid_glass::draw_section_header(
         draw,
         text,
         layout,
-        SettingsSectionId::ThemeBackdrop,
+        SettingsSectionId::ThemeBackdropParams,
         expanded_sections,
         hovered,
         pressed,
         accent_rgb,
     ) {
-        let desktop = settings.run_mode == bicktop_core::RunMode::Desktop;
-        if !desktop {
-            for effect in BackgroundEffect::ALL {
-                choice(
-                    draw,
-                    text,
-                    layout,
-                    settings.background_effect == effect,
-                    SettingsControlId::BackgroundEffect(effect),
-                    effect.label(),
-                    hovered,
-                    pressed,
-                    accent_rgb,
-                );
-            }
-        }
         let effect = if desktop {
             BackgroundEffect::Custom
         } else {
@@ -325,56 +339,36 @@ fn draw_theme(
                 );
             }
             BackgroundEffect::Liquid => {
-                if let Some(rect) = layout.control(SettingsControlId::FilterAxisSummary) {
-                    draw.rounded(rect, 6.0, white(0.05), Some(white(0.14)));
-                    let summary = settings.glass_filters.summary_label();
-                    draw.text(
+                if let Some(bounds) = layout.control(SettingsControlId::FilterAxisStudio) {
+                    let default_state =
+                        crate::ui::settings_window::filter_axis::EmbeddedFilterAxisState::default();
+                    let axis_state = filter_axis.unwrap_or(&default_state);
+                    crate::ui::settings_window::filter_axis::draw_embedded_filter_axis(
+                        draw.target,
                         text,
-                        &summary,
-                        DipRect::new(rect.x + 14.0, rect.y + 8.0, rect.width - 28.0, 20.0),
-                        12.5,
-                        WEIGHT_SEMI_BOLD,
-                        white(0.92),
-                    );
-                    let (mask, rad) = settings.glass_filters.effective_corner_mask();
-                    let detail = format!(
-                        "窗口遮罩：{} ({} px) · 含综合/基础/光学/体积/自定义调色曲线",
-                        mask.label(),
-                        rad.round() as i32
-                    );
-                    draw.text(
-                        text,
-                        &detail,
-                        DipRect::new(rect.x + 14.0, rect.y + 28.0, rect.width - 28.0, 18.0),
-                        11.5,
-                        WEIGHT_NORMAL,
-                        white(0.62),
+                        bounds,
+                        settings,
+                        axis_state,
+                        accent_rgb,
+                        draw.scale,
                     );
                 }
-                button_ctrl(
-                    draw,
-                    text,
-                    layout,
-                    SettingsControlId::OpenFilterAxis,
-                    "打开滤镜轴编辑器...",
-                    true,
-                    hovered,
-                    pressed,
-                    accent_rgb,
-                );
-                button_ctrl(
-                    draw,
-                    text,
-                    layout,
-                    SettingsControlId::ResetFilterAxis,
-                    "重置默认滤镜轴",
-                    false,
-                    hovered,
-                    pressed,
-                    accent_rgb,
-                );
             }
         }
+    }
+    if settings.run_mode == bicktop_core::RunMode::Start
+        && !settings.start_fullscreen
+        && super::liquid_glass::draw_section_header(
+            draw,
+            text,
+            layout,
+            SettingsSectionId::ThemeWindowShadow,
+            expanded_sections,
+            hovered,
+            pressed,
+            accent_rgb,
+        )
+    {
         for level in WindowShadowLevel::ALL {
             choice(
                 draw,
@@ -394,7 +388,7 @@ fn draw_theme(
         draw,
         text,
         layout,
-        SettingsSectionId::ThemeTiles,
+        SettingsSectionId::ThemeTileMaterial,
         expanded_sections,
         hovered,
         pressed,
@@ -422,6 +416,17 @@ fn draw_theme(
             pressed,
             accent_rgb,
         );
+    }
+    if super::liquid_glass::draw_section_header(
+        draw,
+        text,
+        layout,
+        SettingsSectionId::ThemeTileParams,
+        expanded_sections,
+        hovered,
+        pressed,
+        accent_rgb,
+    ) {
         if !settings.tile_liquid_glass {
             draw_slider(
                 draw,

@@ -32,11 +32,14 @@ pub const RELEASES_PAGE_URL: &str = "https://github.com/twojv/bicktop/releases/l
 const LATEST_RELEASE_API_URL: &str = "https://api.github.com/repos/twojv/bicktop/releases/latest";
 
 pub const BUILTIN_CHANGELOG: &str = "\
-v3.2.1 更新日志
+v4.0.0-alpha.1 更新日志
 
-• 重构「弹性滑入」开始菜单动效：底部锚定、体积近似守恒的三段物理曲线（冲入拉伸 → 刹车压缩 → 回正微弹），DWM 合成器与 GPU 液态玻璃路径完全一致
-• 新增「流入（液态玻璃专属）」开始菜单进入动画：液体前沿带弯曲弯月面从底部涌上，波峰厚度与折射率随前进逐步累积并保持整体体积守恒（其余区域相应变薄），撞顶后波峰向后延伸抹平至静止；收起时平滑回落
-• 设置页「动效 → 开始菜单动画」新增「流入（液态玻璃专属）」，非液态玻璃材质下自动置灰提示并回退为滑入";
+• 设置界面重构：主层级默认折叠，仅具体控件前一级保留折叠头；「基本设置」更名为「系统设置」，支持点击录制全局快捷键（Esc 关闭/清空）；「主题」划分为强调色 / 背板主题 / 磁贴主题；新增「分项动画速度」
+• 内嵌光学滤镜轴工作室：将液态玻璃非动效外观设置整合进内嵌光路滤镜轴，支持 4 个光学预设、拖入/排序/右键删除、圆角遮罩卡片、色板与四通道五节点曲线、四列滤镜库
+• Win10 左侧窄栏与悬停展开：左上角单按钮切换视图/磁贴，左下角聚合检查更新/配置与教程，悬停展开系统开始菜单应用树并实时预取图标，账户与电源飞出菜单对齐 220 DIP 并平滑淡出磁贴液态玻璃
+• 任务栏默认托管：默认启用任务栏托管（Bicktop 徽标样式）
+• 交互抛光：磁贴新增 0.2s 按住拖动门槛；修复初始指针坐标在 (0,0) 导致空闲持续唤醒与误展开侧栏的问题
+• 安装程序重构：默认安装目录改为 C:\\Program Files\\Bicktop，嵌入 ComCtl32 v6 + asInvoker 清单并支持按需 UAC 提权（盾牌按钮提示），彻底修复写入 bicktop.exe 临时文件时拒绝访问（os error 5）问题，并在提权后自动降权启动主程序";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
@@ -91,9 +94,83 @@ pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
 }
 
 #[must_use]
+fn parse_semver_with_prerelease(raw: &str) -> Option<((u32, u32, u32), Option<String>)> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split('+')
+        .next()?
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (core, pre) = match trimmed.split_once('-') {
+        Some((c, p)) => (
+            c.trim(),
+            Some(p.trim().to_owned()).filter(|s| !s.is_empty()),
+        ),
+        None => (trimmed, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let patch = match parts.next() {
+        Some(p) => p.parse::<u32>().ok()?,
+        None => 0,
+    };
+    Some(((major, minor, patch), pre))
+}
+
+fn cmp_prerelease(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(pa), Some(pb)) => {
+            let mut ia = pa.split('.');
+            let mut ib = pb.split('.');
+            loop {
+                match (ia.next(), ib.next()) {
+                    (None, None) => return Ordering::Equal,
+                    (None, Some(_)) => return Ordering::Less,
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some(xa), Some(xb)) => {
+                        if xa == xb {
+                            continue;
+                        }
+                        let ord = match (xa.parse::<u64>(), xb.parse::<u64>()) {
+                            (Ok(na), Ok(nb)) => na.cmp(&nb),
+                            (Ok(_), Err(_)) => Ordering::Less,
+                            (Err(_), Ok(_)) => Ordering::Greater,
+                            (Err(_), Err(_)) => xa.cmp(xb),
+                        };
+                        if ord != Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[must_use]
 pub fn is_newer_version(candidate: &str, current: &str) -> bool {
-    match (parse_semver(candidate), parse_semver(current)) {
-        (Some(cand), Some(cur)) => cand > cur,
+    match (
+        parse_semver_with_prerelease(candidate),
+        parse_semver_with_prerelease(current),
+    ) {
+        (Some((cand_core, cand_pre)), Some((cur_core, cur_pre))) => {
+            match cand_core.cmp(&cur_core) {
+                std::cmp::Ordering::Greater => true,
+                std::cmp::Ordering::Less => false,
+                std::cmp::Ordering::Equal => {
+                    cmp_prerelease(cand_pre.as_deref(), cur_pre.as_deref())
+                        == std::cmp::Ordering::Greater
+                }
+            }
+        }
         _ => false,
     }
 }
@@ -574,6 +651,12 @@ mod tests {
         assert!(is_newer_version("3.10.0", "3.9.9"));
         assert!(!is_newer_version("3.2.0", "v3.2.0"));
         assert!(!is_newer_version("3.1.9", "3.2.0"));
+        assert!(is_newer_version("4.0.0-alpha.1", "3.2.1"));
+        assert!(is_newer_version("4.0.0-alpha.2", "4.0.0-alpha.1"));
+        assert!(is_newer_version("4.0.0-beta.1", "4.0.0-alpha.9"));
+        assert!(is_newer_version("4.0.0", "4.0.0-alpha.1"));
+        assert!(!is_newer_version("4.0.0-alpha.1", "4.0.0"));
+        assert!(!is_newer_version("4.0.0-alpha.1", "4.0.0-alpha.1"));
     }
 
     #[test]

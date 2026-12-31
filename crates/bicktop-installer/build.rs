@@ -54,22 +54,54 @@ fn main() {
         fs::write(&embedded_tap_dst, []).expect("write empty embedded_bicktop_tap.bin placeholder");
     }
 
-    // Embed Bicktop icon resource into bicktop-setup.exe.
+    // Embed Bicktop icon and application manifest into bicktop-setup.exe.
     let rc_path = manifest_dir.join(r"..\bicktop\assets\bicktop.rc");
     let ico_path = manifest_dir.join(r"..\bicktop\assets\bicktop.ico");
     println!("cargo:rerun-if-changed={}", rc_path.display());
     println!("cargo:rerun-if-changed={}", ico_path.display());
-    if !ico_path.exists() {
-        return;
-    }
     let Some(rc_exe) = find_rc_exe() else {
-        println!("cargo:warning=rc.exe not found; skipping installer icon resource");
+        println!("cargo:warning=rc.exe not found; skipping installer resources");
         return;
     };
-    // Write a local .rc referencing the absolute ICO path so rc.exe resolves it reliably.
+
+    let manifest_path = out_dir.join("installer.manifest");
+    let manifest_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="Bicktop.Setup" version="4.0.0.1" processorArchitecture="*"/>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
+    if fs::write(&manifest_path, manifest_xml).is_err() {
+        println!("cargo:warning=failed to write installer.manifest; skipping installer resources");
+        return;
+    }
+
+    // Write a local .rc referencing absolute paths so rc.exe resolves them reliably.
     let local_rc = out_dir.join("installer.rc");
-    let ico_escaped = ico_path.display().to_string().replace('\\', "\\\\");
-    let rc_content = format!("1 ICON \"{ico_escaped}\"\r\n");
+    let mut rc_content = String::new();
+    if ico_path.exists() {
+        let ico_escaped = ico_path.display().to_string().replace('\\', "\\\\");
+        rc_content.push_str(&format!("1 ICON \"{ico_escaped}\"\r\n"));
+    }
+    let manifest_escaped = manifest_path.display().to_string().replace('\\', "\\\\");
+    rc_content.push_str(&format!("1 24 \"{manifest_escaped}\"\r\n"));
     if fs::write(&local_rc, rc_content).is_err() {
         return;
     }
@@ -83,6 +115,6 @@ fn main() {
     if status.is_ok_and(|s| s.success()) && res_path.exists() {
         println!("cargo:rustc-link-arg-bins={}", res_path.display());
     } else {
-        println!("cargo:warning=failed to compile installer.rc; skipping installer icon resource");
+        println!("cargo:warning=failed to compile installer.rc; skipping installer resources");
     }
 }

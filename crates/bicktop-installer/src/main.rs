@@ -18,17 +18,19 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON,
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, GetMessageW,
-    GetSystemMetrics, IDYES, LoadCursorW, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK,
-    MB_YESNO, MSG, PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, ShowWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WNDCLASSW,
-    WS_BORDER, WS_CAPTION, WS_GROUP, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EN_CHANGE, ES_AUTOHSCROLL,
+    GetMessageW, GetSystemMetrics, IDYES, LoadCursorW, MB_ICONERROR, MB_ICONINFORMATION,
+    MB_ICONQUESTION, MB_OK, MB_YESNO, MSG, PostQuitMessage, RegisterClassW, SM_CXSCREEN,
+    SM_CYSCREEN, SW_SHOW, SendMessageW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_GROUP,
+    WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP,
 };
 use windows::core::w;
 
 use install::{
-    ConfigMode, InstallOptions, default_appdata_config_dir, default_install_dir, perform_install,
-    perform_silent_update, perform_uninstall,
+    ConfigMode, InstallOptions, default_appdata_config_dir, default_install_dir,
+    directory_requires_elevation, perform_install, perform_silent_update, perform_uninstall,
+    run_elevated_cleanup_worker, run_elevated_deploy_worker,
 };
 use ui::{get_text, is_checked, make_control, pick_folder, set_checked, set_text, show_message};
 
@@ -46,6 +48,7 @@ const IDC_CHK_LAUNCH: usize = 504;
 const IDC_STATUS: usize = 601;
 const IDC_BTN_INSTALL: usize = 701;
 const IDC_BTN_CANCEL: usize = 702;
+const BCM_SETSHIELD: u32 = 0x160C;
 
 struct Controls {
     install_edit: HWND,
@@ -58,6 +61,7 @@ struct Controls {
     chk_startup: HWND,
     chk_shortcut: HWND,
     chk_launch: HWND,
+    btn_install: HWND,
     status: HWND,
     font: HFONT,
     title_font: HFONT,
@@ -71,6 +75,24 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    if let Some(pos) = args.iter().position(|arg| arg == "--elevated-deploy") {
+        let Some(spec) = args.get(pos + 1) else {
+            std::process::exit(1);
+        };
+        if run_elevated_deploy_worker(&PathBuf::from(spec)).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(pos) = args.iter().position(|arg| arg == "--elevated-cleanup") {
+        let Some(spec) = args.get(pos + 1) else {
+            std::process::exit(1);
+        };
+        if run_elevated_cleanup_worker(&PathBuf::from(spec)).is_err() {
+            std::process::exit(1);
+        }
+        return;
     }
     if args.iter().any(|arg| arg == "--uninstall") {
         run_uninstall_flow();
@@ -374,7 +396,7 @@ fn build_controls(
         IDC_STATUS,
         font,
     );
-    mk(
+    let btn_install = mk(
         button_c,
         "开始安装",
         WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
@@ -402,6 +424,7 @@ fn build_controls(
         chk_startup,
         chk_shortcut,
         chk_launch,
+        btn_install,
         status,
         font,
         title_font,
@@ -417,15 +440,20 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_COMMAND => {
             let control_id = wparam.0 & 0xFFFF;
+            let notify_code = (wparam.0 >> 16) & 0xFFFF;
             CONTROLS.with(|slot| {
                 let guard = slot.borrow();
                 let Some(controls) = guard.as_ref() else {
                     return;
                 };
                 match control_id {
+                    IDC_INSTALL_EDIT if notify_code == EN_CHANGE as usize => {
+                        update_install_shield(controls);
+                    }
                     IDC_INSTALL_BROWSE => {
                         if let Some(dir) = pick_folder(hwnd, "选择 Bicktop 安装目录") {
                             set_text(controls.install_edit, &dir.to_string_lossy());
+                            update_install_shield(controls);
                         }
                     }
                     IDC_CFG_BROWSE => {
@@ -439,7 +467,10 @@ unsafe extern "system" fn window_proc(
                     IDC_BTN_INSTALL => {
                         let options = collect_options(controls);
                         set_text(controls.status, "正在安装，请稍候...");
-                        match perform_install(&options) {
+                        unsafe {
+                            let _ = EnableWindow(controls.btn_install, false);
+                        }
+                        match perform_install(Some(hwnd), &options) {
                             Ok(exe_path) => {
                                 set_text(controls.status, "安装完成");
                                 show_message(
@@ -455,6 +486,9 @@ unsafe extern "system" fn window_proc(
                                 }
                             }
                             Err(error) => {
+                                unsafe {
+                                    let _ = EnableWindow(controls.btn_install, true);
+                                }
                                 set_text(controls.status, "安装失败");
                                 show_message(
                                     "安装失败",
@@ -500,6 +534,20 @@ fn update_control_states(controls: &Controls) {
     unsafe {
         let _ = EnableWindow(controls.cfg_edit, custom_cfg);
         let _ = EnableWindow(controls.cfg_browse, custom_cfg);
+    }
+    update_install_shield(controls);
+}
+
+fn update_install_shield(controls: &Controls) {
+    let dir = PathBuf::from(get_text(controls.install_edit).trim());
+    let needs_uac = directory_requires_elevation(&dir);
+    unsafe {
+        SendMessageW(
+            controls.btn_install,
+            BCM_SETSHIELD,
+            Some(WPARAM(0)),
+            Some(LPARAM(isize::from(needs_uac))),
+        );
     }
 }
 

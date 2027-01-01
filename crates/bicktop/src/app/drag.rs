@@ -121,9 +121,13 @@ impl App {
             (self.pointer_y as f32 - grid.grid_top) / scale,
         );
         let source_viewport_origin = (placement.rect.x, placement.rect.y - self.scroll_dip);
+        let start_viewport = (
+            (press.start_x as f32 - grid.grid_left) / scale,
+            (press.start_y as f32 - grid.grid_top) / scale,
+        );
         let grab_offset = (
-            pointer_viewport.0 - source_viewport_origin.0,
-            pointer_viewport.1 - source_viewport_origin.1,
+            (start_viewport.0 - source_viewport_origin.0).clamp(0.0, placement.rect.width),
+            (start_viewport.1 - source_viewport_origin.1).clamp(0.0, placement.rect.height),
         );
         let x_dip = pointer_viewport.0;
         let y_dip = pointer_viewport.1;
@@ -160,11 +164,7 @@ impl App {
         self.hovered = None;
         self.hovered_group_header = None;
         self.hovered_folder_row = None;
-        if !self.hwnd.0.is_null() {
-            // SAFETY: self.hwnd is live on this UI thread while handling a
-            // captured tile drag; capture keeps the release message paired.
-            let _ = unsafe { SetCapture(self.hwnd) };
-        }
+        acquire_window_capture(self.hwnd);
         true
     }
 
@@ -231,11 +231,7 @@ impl App {
         self.hovered_group_header = None;
         self.hovered_folder_row = None;
         self.pressed = None;
-        if !self.hwnd.0.is_null() {
-            // SAFETY: self.hwnd is live on this UI thread while handling a
-            // captured group drag; capture keeps release paired with start.
-            let _ = unsafe { SetCapture(self.hwnd) };
-        }
+        acquire_window_capture(self.hwnd);
         true
     }
 
@@ -273,11 +269,7 @@ impl App {
             self.tiles_pending = true;
             self.refresh_visible_folder_snapshots();
         }
-        if !self.hwnd.0.is_null() {
-            // SAFETY: Capture was acquired by begin_group_drag on this UI
-            // thread and active state was cleared first, making release safe.
-            let _ = unsafe { ReleaseCapture() };
-        }
+        release_window_capture(self.hwnd);
         true
     }
 
@@ -384,12 +376,7 @@ impl App {
             }
         }
         self.begin_drag_settle(&drag);
-        if !self.hwnd.0.is_null() {
-            // SAFETY: Capture was acquired by begin_tile_drag_from_press on
-            // this UI thread and the active-drag state was cleared first, so
-            // the resulting WM_CAPTURECHANGED cannot commit twice.
-            let _ = unsafe { ReleaseCapture() };
-        }
+        release_window_capture(self.hwnd);
         true
     }
 
@@ -457,10 +444,8 @@ impl App {
         if self.pressed_list_tile.take().is_some() {
             changed = true;
         }
-        if release_capture && had_capture && !self.hwnd.0.is_null() {
-            // SAFETY: A pointer gesture above acquired capture on this UI
-            // thread; state was cleared first so the notification is idempotent.
-            let _ = unsafe { ReleaseCapture() };
+        if release_capture && had_capture {
+            release_window_capture(self.hwnd);
         }
         changed
     }

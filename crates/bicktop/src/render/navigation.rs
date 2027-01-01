@@ -11,14 +11,24 @@ const WIN10_FLYOUT_HOVER: D2D1_COLOR_F = color(0x3D, 0x3D, 0x3D);
 const WIN10_FLYOUT_PRESSED: D2D1_COLOR_F = color(0x4A, 0x4A, 0x4A);
 const WIN10_RAIL_EXPANDED_BG: D2D1_COLOR_F = color(0x28, 0x28, 0x28);
 
+#[inline]
+pub(super) fn uses_unified_backdrop(model: &RenderModel<'_>) -> bool {
+    model.settings.run_mode == RunMode::Start
+        && matches!(
+            model.settings.background_effect,
+            bicktop_core::BackgroundEffect::Acrylic | bicktop_core::BackgroundEffect::Liquid
+        )
+}
+
 impl<'a> Painter<'a> {
     pub(super) fn draw_nav_shell(&self, model: &RenderModel<'_>) -> Result<(), String> {
+        let unified = uses_unified_backdrop(model);
         // 1. Docked Start Menu left-side app mapping tree (underneath expanding rail overlay).
         if model.geometry.start_app_tree_bounds.is_some() && model.view_mode == ViewMode::Tiles {
             self.draw_start_app_tree(model)?;
         }
 
-        // 2. Win10 left rail (overlays Start app tree smoothly when hover-expanded).
+        // 2. Win10 left rail (seamless on unified Acrylic/Liquid backdrop; overlays Start app tree smoothly when hover-expanded).
         let rail_bounds = rect_from_win(model.geometry.rail);
         let expanded_t = model.rail_expand_progress.clamp(0.0, 1.0);
         if expanded_t > 0.02 {
@@ -33,25 +43,33 @@ impl<'a> Painter<'a> {
                 fade(color(0, 0, 0), 0.34 * expanded_t),
             );
         }
-        let rail_bg = if expanded_t > 0.02 {
-            fade(
-                WIN10_RAIL_EXPANDED_BG,
-                0.96 * expanded_t + 0.85 * (1.0 - expanded_t),
-            )
+        if unified {
+            if expanded_t > 0.01 {
+                self.fill_rect(rail_bounds, fade(WIN10_RAIL_EXPANDED_BG, 0.88 * expanded_t));
+            }
         } else {
-            NAV_RAIL
-        };
-        self.fill_rect(rail_bounds, rail_bg);
-        let border = self.px(1.0).max(1.0);
-        self.fill_rect(
-            rect(
-                rail_bounds.right - border,
-                rail_bounds.top,
-                rail_bounds.right,
-                rail_bounds.bottom,
-            ),
-            fade(NAV_OUTLINE, 0.58),
-        );
+            let rail_bg = if expanded_t > 0.02 {
+                fade(
+                    WIN10_RAIL_EXPANDED_BG,
+                    0.96 * expanded_t + 0.85 * (1.0 - expanded_t),
+                )
+            } else {
+                NAV_RAIL
+            };
+            self.fill_rect(rail_bounds, rail_bg);
+            if expanded_t > 0.02 {
+                let border = self.px(1.0).max(1.0);
+                self.fill_rect(
+                    rect(
+                        rail_bounds.right - border,
+                        rail_bounds.top,
+                        rail_bounds.right,
+                        rail_bounds.bottom,
+                    ),
+                    fade(NAV_OUTLINE, 0.42 * expanded_t),
+                );
+            }
+        }
 
         let icon_col_w = self.px(bicktop_core::NAV_RAIL_WIDTH_DIP);
         let label_alpha = ((expanded_t - 0.15) / 0.65).clamp(0.0, 1.0);
@@ -86,7 +104,21 @@ impl<'a> Painter<'a> {
             let press_progress = press_incoming.max(press_outgoing).clamp(0.0, 1.0);
             let hover_visible = hover_progress > 0.001;
             let press_visible = press_progress > 0.001;
-            if press_visible {
+            if model.settings.hover_reveal_intensity > 0.001 {
+                if active && !hovered && !pressed {
+                    self.fill_rect(bounds, fade(NAV_HOVER, 0.10));
+                }
+                self.draw_fluent_reveal_rect(
+                    bounds,
+                    0.0,
+                    hover_visible,
+                    hover_progress,
+                    press_visible,
+                    model.settings.hover_reveal_intensity,
+                    model.pointer_x,
+                    model.pointer_y,
+                )?;
+            } else if press_visible {
                 self.fill_rect(
                     bounds,
                     fade(NAV_HOVER, NAV_PRESS_OVERLAY_ALPHA * press_progress),
@@ -203,16 +235,6 @@ impl<'a> Painter<'a> {
         };
         let bounds = rect_from_win(raw_bounds);
         let scale = self.scale.max(0.1);
-        // Subtle translucent divider separating the Start app list from tiles.
-        self.fill_rect(
-            rect(
-                bounds.right - self.px(1.0).max(1.0),
-                bounds.top,
-                bounds.right,
-                bounds.bottom,
-            ),
-            fade(color(255, 255, 255), 0.08),
-        );
 
         unsafe {
             self.target
@@ -239,10 +261,56 @@ impl<'a> Painter<'a> {
                     bounds.right - self.px(6.0),
                     bottom,
                 );
-                let hovered = model.hovered_start_tree_row == Some(row_idx);
-                if hovered && !matches!(row.kind, bicktop_core::StartAppRowKind::GroupHeader { .. })
-                {
-                    self.fill_rect(r, fade(color(255, 255, 255), 0.11));
+                let is_group_header =
+                    matches!(row.kind, bicktop_core::StartAppRowKind::GroupHeader { .. });
+                let pressed = !is_group_header && model.pressed_start_tree_row == Some(row_idx);
+                let row_hover_incoming = if model.start_tree_hover_visual_row == Some(row_idx) {
+                    model.start_tree_hover_progress
+                } else {
+                    0.0
+                };
+                let row_hover_outgoing = if model.start_tree_hover_outgoing_row == Some(row_idx) {
+                    model.start_tree_hover_outgoing_opacity
+                } else {
+                    0.0
+                };
+                let row_hover = row_hover_incoming.max(row_hover_outgoing).clamp(0.0, 1.0);
+                let row_hovered = !is_group_header && (row_hover > 0.001 || pressed);
+                let mut pushed_press_scale = false;
+                let mut saved_transform = Matrix3x2::identity();
+                if pressed {
+                    unsafe {
+                        self.target.GetTransform(&mut saved_transform);
+                    }
+                    let center = Vector2::new((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
+                    let press_scale = Matrix3x2::scale(0.985, 0.985)
+                        * Matrix3x2::translation(
+                            center.x * (1.0 - 0.985),
+                            center.y * (1.0 - 0.985),
+                        );
+                    unsafe {
+                        self.target.SetTransform(&(press_scale * saved_transform));
+                    }
+                    pushed_press_scale = true;
+                }
+                if !is_group_header {
+                    if model.settings.hover_reveal_intensity > 0.001 {
+                        let _ = self.draw_fluent_reveal_rect(
+                            r,
+                            0.0,
+                            row_hovered,
+                            row_hover,
+                            pressed,
+                            model.settings.hover_reveal_intensity,
+                            model.pointer_x,
+                            model.pointer_y,
+                        );
+                    } else if row_hovered {
+                        self.fill_rect(
+                            r,
+                            fade(color(255, 255, 255), if pressed { 0.16 } else { 0.10 }),
+                        );
+                    }
                 }
                 match &row.kind {
                     bicktop_core::StartAppRowKind::GroupHeader { letter } => {
@@ -394,15 +462,21 @@ impl<'a> Painter<'a> {
                         }
                     }
                 }
+                if pushed_press_scale {
+                    unsafe {
+                        self.target.SetTransform(&saved_transform);
+                    }
+                }
                 if drawn_err.is_err() {
                     break;
                 }
             }
             let _ = drawn_err;
-            // Thin right-edge scrollbar when content overflows.
+            // Minimalist auto-hiding right-edge scrollbar (hidden when pointer is outside list).
+            let bar_alpha = model.start_tree_scrollbar_opacity.clamp(0.0, 1.0);
             let view_h_dip = (bounds.bottom - bounds.top).max(0.0) / scale;
             let max_scroll = (content_h - view_h_dip).max(0.0);
-            if max_scroll > 1.0 {
+            if max_scroll > 1.0 && bar_alpha > 0.005 {
                 let track_w = self.px(2.5).max(1.0);
                 let track_h = (bounds.bottom - bounds.top - self.px(8.0)).max(1.0);
                 let ratio = (view_h_dip / content_h.max(0.1)).clamp(0.05, 1.0);
@@ -417,7 +491,7 @@ impl<'a> Painter<'a> {
                         thumb_top + thumb_h,
                     ),
                     track_w * 0.5,
-                    fade(color(255, 255, 255), 0.32),
+                    fade(color(255, 255, 255), 0.34 * bar_alpha),
                     fade(color(0, 0, 0), 0.0),
                     0.0,
                 );

@@ -438,7 +438,12 @@ fn synthetic_render_model_with_options<'a>(
             &EMPTY_SET
         },
         start_tree_scroll_dip: 0.0,
-        hovered_start_tree_row: None,
+        pressed_start_tree_row: None,
+        start_tree_scrollbar_opacity: 0.0,
+        start_tree_hover_visual_row: None,
+        start_tree_hover_progress: 0.0,
+        start_tree_hover_outgoing_row: None,
+        start_tree_hover_outgoing_opacity: 0.0,
         user_display_name: "Tester",
         list_model: Cow::Owned(list_model),
         list_scroll_dip: 0.0,

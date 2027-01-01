@@ -20,6 +20,8 @@ impl App {
         self.folder_scrollbar_hovered_key = None;
         self.canvas_scrollbar_hovered = false;
         self.hovered_rail_item = None;
+        self.hovered_start_tree_row = None;
+        self.start_tree_hovered = false;
         had
     }
 
@@ -132,7 +134,9 @@ impl App {
             self.hovered_group_header = None;
             self.folder_scrollbar_hovered_key = None;
             self.canvas_scrollbar_hovered = false;
-            return nav_changed || had_canvas_hover;
+            return nav_changed
+                || had_canvas_hover
+                || (pointer_moved && self.settings.hover_reveal_intensity > 0.001);
         }
 
         if self.view_mode != ViewMode::Tiles {
@@ -177,7 +181,12 @@ impl App {
             self.hovered_list_control = hovered_control;
             self.hovered_letter_index = hovered_letter_index;
             self.hovered_list_header = hovered_header;
-            return nav_changed || line_changed || had_canvas_hover;
+            return nav_changed
+                || line_changed
+                || had_canvas_hover
+                || (pointer_moved
+                    && self.settings.hover_reveal_intensity > 0.001
+                    && geometry.content.contains(x as f32, y as f32));
         }
 
         self.hovered_list_tile = None;
@@ -357,9 +366,7 @@ impl App {
         }
 
         if self.begin_canvas_scrollbar_drag(x, y) {
-            // SAFETY: self.hwnd belongs to this UI thread and remains live while
-            // the canvas scrollbar drag is active.
-            let _ = unsafe { SetCapture(self.hwnd) };
+            acquire_window_capture(self.hwnd);
             return true;
         }
         match self.hit_test_expanded_drawer(x, y) {
@@ -381,10 +388,7 @@ impl App {
                     elapsed_ms: 0,
                     pressed_at: Instant::now(),
                 });
-                if !self.hwnd.0.is_null() {
-                    // SAFETY: self.hwnd belongs to this UI thread until release/cancel.
-                    let _ = unsafe { SetCapture(self.hwnd) };
-                }
+                acquire_window_capture(self.hwnd);
                 return true;
             }
             super::tile_folder::DrawerHit::Background => {
@@ -403,9 +407,7 @@ impl App {
             };
         }
         if self.begin_folder_scrollbar_drag(x, y) {
-            // SAFETY: self.hwnd belongs to this UI thread and remains live while
-            // the folder-list scrollbar drag is active.
-            let _ = unsafe { SetCapture(self.hwnd) };
+            acquire_window_capture(self.hwnd);
             return true;
         }
         if let Some((tile_index, row)) = self.folder_list_row_at(x, y)
@@ -420,8 +422,7 @@ impl App {
             self.selection
                 .click_in_order(index, toggle, range, &ordered);
             if self.try_begin_tile_resize(index, x, y) {
-                // SAFETY: self.hwnd is live on the UI thread.
-                let _ = unsafe { SetCapture(self.hwnd) };
+                acquire_window_capture(self.hwnd);
                 return true;
             }
             if self.selection.is_selected(index)
@@ -435,11 +436,7 @@ impl App {
                     elapsed_ms: 0,
                     pressed_at: Instant::now(),
                 });
-                if !self.hwnd.0.is_null() {
-                    // SAFETY: self.hwnd belongs to this UI thread and remains live
-                    // until on_lbutton_up / on_capture_changed releases capture.
-                    let _ = unsafe { SetCapture(self.hwnd) };
-                }
+                acquire_window_capture(self.hwnd);
             }
             return true;
         }
@@ -449,10 +446,7 @@ impl App {
             self.selection.clear();
         }
         self.pending_marquee = Some((x, y, toggle));
-        if !self.hwnd.0.is_null() {
-            // SAFETY: self.hwnd belongs to this UI thread and remains live while pending/active.
-            let _ = unsafe { SetCapture(self.hwnd) };
-        }
+        acquire_window_capture(self.hwnd);
         true
     }
 
@@ -475,8 +469,7 @@ impl App {
             let _ = self.update_canvas_scrollbar_drag(y);
             self.dragging_canvas_scrollbar = None;
             self.scrollbar_idle_ms = 0;
-            // SAFETY: This UI thread acquired capture when the scrollbar drag began.
-            let _ = unsafe { ReleaseCapture() };
+            release_window_capture(self.hwnd);
             return true;
         }
         if let Some(drag) = self.dragging_folder_scrollbar.take() {
@@ -492,22 +485,18 @@ impl App {
             } else if !preview_stable {
                 self.folder_scrollbar_hovered_key = None;
             }
-            // SAFETY: This UI thread acquired capture when the scrollbar drag began.
-            let _ = unsafe { ReleaseCapture() };
+            release_window_capture(self.hwnd);
             return true;
         }
         if self.active_marquee.take().is_some() || self.pending_marquee.take().is_some() {
-            if !self.hwnd.0.is_null() {
-                let _ = unsafe { ReleaseCapture() };
-            }
+            release_window_capture(self.hwnd);
             return true;
         }
         if let Some((group_index, _, _)) = self.pending_group_drag.take() {
             return self.begin_rename_group(group_index);
         }
         if let Some(resize) = self.active_tile_resize.take() {
-            // SAFETY: Capture was acquired when tile resize began.
-            let _ = unsafe { ReleaseCapture() };
+            release_window_capture(self.hwnd);
             self.clear_regular_status();
             if resize.preview_size != resize.initial_size {
                 self.push_undo_snapshot();
@@ -528,10 +517,7 @@ impl App {
             return self.finish_active_tile_drag();
         }
         if let Some(press) = self.pressed_folder_child.take() {
-            if !self.hwnd.0.is_null() {
-                // SAFETY: Capture was acquired when folder-child press began.
-                let _ = unsafe { ReleaseCapture() };
-            }
+            release_window_capture(self.hwnd);
             if self.run_mode == RunMode::Start {
                 let within_hold = press.hold_elapsed_ms() < TILE_DRAG_HOLD_MS;
                 let still_on_child = matches!(
@@ -568,11 +554,7 @@ impl App {
         let Some(press) = self.pressed.take() else {
             return false;
         };
-        if !self.hwnd.0.is_null() {
-            // SAFETY: Capture was acquired when tile press began; release before
-            // opening the target or hiding the Start surface.
-            let _ = unsafe { ReleaseCapture() };
-        }
+        release_window_capture(self.hwnd);
         let still_exists = self
             .tile_board
             .tiles

@@ -636,7 +636,17 @@ impl App {
         self.hovered_search_row = None;
         self.hovered_power_row = None;
         self.hovered_account_row = None;
-        self.hovered_start_tree_row = self.start_tree_row_at(x, y);
+        self.start_tree_hovered = !self.nav_panel.is_open()
+            && self.rail_expand_progress <= 0.25
+            && geometry
+                .start_app_tree_bounds
+                .is_some_and(|r| point_in_rect(&r, x, y))
+            && !geometry.nav_rail_contains(x, y);
+        self.hovered_start_tree_row = if self.start_tree_hovered {
+            self.start_tree_row_at(x, y)
+        } else {
+            None
+        };
         (previous_item != self.hovered_rail_item) || (previous_tree != self.hovered_start_tree_row)
     }
 
@@ -764,6 +774,10 @@ impl App {
         self.rail_expand_progress = 0.0;
         self.hovered_start_tree_row = None;
         self.pressed_start_tree_row = None;
+        self.start_tree_hovered = false;
+        self.start_tree_scrollbar_opacity = 0.0;
+        self.start_tree_hover_visual_row = None;
+        self.start_tree_hover_outgoing_row = None;
         self.hovered_list_tile = None;
         self.pressed_list_tile = None;
         self.letter_index_open = false;

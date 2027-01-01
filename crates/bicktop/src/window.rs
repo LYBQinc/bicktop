@@ -791,6 +791,9 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
+            if lparam.0 == hwnd.0 as isize {
+                return LRESULT(0);
+            }
             if app.on_capture_changed() {
                 sync_animation_timers(hwnd, app);
                 schedule_pending_persist(hwnd, app);

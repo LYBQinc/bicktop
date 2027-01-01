@@ -737,7 +737,20 @@ impl<'a> RenderModel<'a> {
             start_app_tree: &app.start_app_tree,
             start_tree_expanded_folders: &app.start_tree_expanded_folders,
             start_tree_scroll_dip: app.start_tree_scroll_dip,
-            hovered_start_tree_row: app.hovered_start_tree_row,
+            pressed_start_tree_row: app.pressed_start_tree_row,
+            start_tree_scrollbar_opacity: app.start_tree_scrollbar_opacity,
+            start_tree_hover_visual_row: app.start_tree_hover_visual_row,
+            start_tree_hover_progress: bicktop_core::hover_reveal_progress(
+                app.start_tree_hover_elapsed_ms,
+                app.scaled_animation_duration(bicktop_core::tile_ui::HOVER_REVEAL_MS),
+            ),
+            start_tree_hover_outgoing_row: app.start_tree_hover_outgoing_row,
+            start_tree_hover_outgoing_opacity: app.start_tree_hover_outgoing_start_opacity
+                * (1.0
+                    - bicktop_core::hover_reveal_progress(
+                        app.start_tree_hover_outgoing_elapsed_ms,
+                        app.scaled_animation_duration(bicktop_core::tile_ui::HOVER_REVEAL_MS),
+                    )),
             user_display_name: crate::power::current_user_display_name(),
             list_model: Cow::Borrowed(&app.list_model),
             installed_apps: &app.installed_apps,

@@ -403,6 +403,18 @@ impl App {
             && !(self.nav_press_outgoing_item.is_some()
                 && self.nav_press_outgoing_elapsed_ms
                     < self.scaled_animation_duration(NAV_RAIL_PRESS_MS))
+            && !smooth_scroll_is_active(
+                self.start_tree_scroll_dip,
+                self.start_tree_scroll_target_dip,
+            )
+            && !(self.start_tree_hovered && self.start_tree_scrollbar_opacity < 0.999)
+            && !(!self.start_tree_hovered && self.start_tree_scrollbar_opacity > 0.001)
+            && !(self.animation_scale() > 0.0
+                && self.start_tree_hover_visual_row != self.hovered_start_tree_row)
+            && !(self.start_tree_hover_visual_row.is_some()
+                && self.start_tree_hover_elapsed_ms
+                    < self.scaled_animation_duration(bicktop_core::tile_ui::HOVER_REVEAL_MS))
+            && self.start_tree_hover_outgoing_row.is_none()
             && !smooth_scroll_is_active(self.list_scroll_dip, self.list_scroll_target_dip)
     }
 

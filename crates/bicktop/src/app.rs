@@ -33,8 +33,8 @@ use windows::Win32::Graphics::Gdi::{
     ScreenToClient,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT,
-    VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
+    GetCapture, ReleaseCapture, SetCapture, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, SHOP_FILEPATH, SHObjectProperties, ShellExecuteExW,
@@ -258,6 +258,31 @@ pub fn canvas_scrollbar_geometry(
 }
 
 pub(super) const TILE_DRAG_HOLD_MS: u32 = 200;
+
+/// Acquires mouse capture only if this window does not already own it,
+/// avoiding redundant `SetCapture` calls that trigger synchronous `WM_CAPTURECHANGED`.
+pub(super) fn acquire_window_capture(hwnd: HWND) {
+    if !hwnd.0.is_null() {
+        // SAFETY: hwnd is live on this UI thread.
+        unsafe {
+            if GetCapture() != hwnd {
+                let _ = SetCapture(hwnd);
+            }
+        }
+    }
+}
+
+/// Releases mouse capture only when this window currently owns it.
+pub(super) fn release_window_capture(hwnd: HWND) {
+    if !hwnd.0.is_null() {
+        // SAFETY: hwnd is live on this UI thread.
+        unsafe {
+            if GetCapture() == hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct TilePressState {
@@ -668,6 +693,13 @@ pub struct App {
     pub start_tree_scroll_target_dip: f32,
     pub hovered_start_tree_row: Option<usize>,
     pub pressed_start_tree_row: Option<usize>,
+    pub start_tree_hovered: bool,
+    pub start_tree_scrollbar_opacity: f32,
+    pub start_tree_hover_visual_row: Option<usize>,
+    pub start_tree_hover_elapsed_ms: u32,
+    pub start_tree_hover_outgoing_row: Option<usize>,
+    pub start_tree_hover_outgoing_elapsed_ms: u32,
+    pub start_tree_hover_outgoing_start_opacity: f32,
     pub start_tree_service: crate::start_app_tree::StartAppTreeService,
     pub list_model: ListViewModel,
     pub installed_apps: Vec<bicktop_core::InstalledAppEntry>,

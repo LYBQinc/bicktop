@@ -173,9 +173,13 @@ impl App {
             (self.pointer_x as f32 - grid.grid_left) / scale,
             (self.pointer_y as f32 - grid.grid_top) / scale + self.scroll_dip,
         );
+        let start_content_dip = (
+            (press.start_x as f32 - grid.grid_left) / scale,
+            (press.start_y as f32 - grid.grid_top) / scale + self.scroll_dip,
+        );
         let grab_offset_dip = (
-            pointer_content_dip.0 - placement.rect.x,
-            pointer_content_dip.1 - placement.rect.y,
+            (start_content_dip.0 - placement.rect.x).clamp(0.0, placement.rect.width),
+            (start_content_dip.1 - placement.rect.y).clamp(0.0, placement.rect.height),
         );
         self.active_folder_child_drag = Some(ActiveFolderChildDrag {
             folder_id: press.folder_id,
@@ -188,10 +192,7 @@ impl App {
         self.hovered = None;
         self.hovered_group_header = None;
         self.hovered_folder_row = None;
-        if !self.hwnd.0.is_null() {
-            // SAFETY: self.hwnd is live on this UI thread while dragging.
-            let _ = unsafe { SetCapture(self.hwnd) };
-        }
+        acquire_window_capture(self.hwnd);
         let _ = self.update_active_folder_child_drag_pointer(self.pointer_x, self.pointer_y);
         true
     }
@@ -264,10 +265,7 @@ impl App {
         let Some(drag) = self.active_folder_child_drag.take() else {
             return false;
         };
-        if !self.hwnd.0.is_null() {
-            // SAFETY: Capture was acquired when folder-child drag began.
-            let _ = unsafe { ReleaseCapture() };
-        }
+        release_window_capture(self.hwnd);
         self.clear_regular_status();
 
         if let Some(target_idx) = drag.drop_slot_index {

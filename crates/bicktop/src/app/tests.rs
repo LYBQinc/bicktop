@@ -215,6 +215,13 @@ fn test_app_with_paths(board: TileBoard, settings_path: PathBuf, tiles_path: Pat
         start_tree_scroll_target_dip: 0.0,
         hovered_start_tree_row: None,
         pressed_start_tree_row: None,
+        start_tree_hovered: false,
+        start_tree_scrollbar_opacity: 0.0,
+        start_tree_hover_visual_row: None,
+        start_tree_hover_elapsed_ms: 0,
+        start_tree_hover_outgoing_row: None,
+        start_tree_hover_outgoing_elapsed_ms: 0,
+        start_tree_hover_outgoing_start_opacity: 0.0,
         start_tree_service: crate::start_app_tree::StartAppTreeService::new(),
         list_model,
         installed_apps: Vec::new(),
@@ -990,6 +997,83 @@ fn folder_child_quick_slide_within_hold_window_does_not_drag() {
     assert!(app.pressed_folder_child.is_none());
     assert!(app.active_folder_child_drag.is_none());
     assert_eq!(app.tile_board.tiles[0].folder_children.len(), 3);
+}
+
+#[test]
+fn tile_drag_starts_after_hold_delay_and_completes_drop() {
+    let mut board = TileBoard::default();
+    for name in ["a", "b"] {
+        board.tiles.push(Tile::new(
+            TileSourceKind::Application,
+            format!(r"C:\test\{name}.exe"),
+            TileSize::Medium,
+            "desktop",
+        ));
+    }
+    let id_a = board.tiles[0].id.clone();
+    let mut app = test_app_with_board(board);
+    app.run_mode = RunMode::Start;
+    app.width = 960;
+    app.height = 640;
+    app.scale = 1.0;
+    app.refresh_metrics();
+    let grid = app.geometry().grid;
+    let p0 = app.active_grouped_layout().placements[0].rect;
+    let x0 = (grid.grid_left + (p0.x + 20.0) * grid.scale).round() as i32;
+    let y0 = (grid.grid_top + (p0.y + 20.0) * grid.scale).round() as i32;
+    let dest_x = x0 + 220;
+    let dest_y = y0 + 120;
+
+    assert!(app.on_lbutton_down(x0, y0, false, false));
+    assert!(app.pressed.is_some());
+    // Move slightly before hold expires -> does not start drag yet.
+    let _ = app.on_pointer_move(dest_x, dest_y);
+    assert!(app.active_tile_drag.is_none());
+
+    // Once hold delay elapses with pointer already past drag threshold, drag starts
+    // immediately on the timer tick without requiring another mouse move event.
+    let _ = app.advance_animation_timelines(TILE_DRAG_HOLD_MS + 10);
+    assert!(app.active_tile_drag.is_some());
+
+    // Release completes drop cleanly and updates tile position.
+    assert!(app.on_lbutton_up(dest_x, dest_y));
+    assert!(app.active_tile_drag.is_none());
+    let moved = app
+        .tile_board
+        .tiles
+        .iter()
+        .find(|t| t.id == id_a)
+        .expect("tile a present");
+    assert!(moved.grid_col.is_some() || moved.grid_row.is_some());
+}
+
+#[test]
+fn start_tree_scrollbar_hides_when_pointer_leaves_list() {
+    let mut app = test_app_with_board(TileBoard::default());
+    app.run_mode = RunMode::Start;
+    app.width = 1280;
+    app.height = 720;
+    app.scale = 1.0;
+    app.settings.left_rail.show_start_app_list = true;
+    app.refresh_metrics();
+    let tree = app
+        .geometry()
+        .start_app_tree_bounds
+        .expect("start tree visible");
+    let inside_x = (tree.left + tree.right) / 2;
+    let inside_y = (tree.top + tree.bottom) / 2;
+
+    assert_eq!(app.start_tree_scrollbar_opacity, 0.0);
+    let _ = app.on_pointer_move(inside_x, inside_y);
+    assert!(app.start_tree_hovered);
+    let _ = app.advance_animation_timelines(160);
+    assert!(app.start_tree_scrollbar_opacity > 0.9);
+
+    let outside_x = tree.right + 120;
+    let _ = app.on_pointer_move(outside_x, inside_y);
+    assert!(!app.start_tree_hovered);
+    let _ = app.advance_animation_timelines(220);
+    assert_eq!(app.start_tree_scrollbar_opacity, 0.0);
 }
 
 mod part2;

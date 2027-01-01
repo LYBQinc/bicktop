@@ -329,11 +329,18 @@ impl App {
                     .min(bicktop_core::tile_ui::DRAG_LONG_PRESS_MS),
             };
         }
+        let drag_threshold_sq = {
+            let t = bicktop_core::tile_ui::DRAG_START_DISTANCE_DIP * self.geometry().scale.max(0.1);
+            t * t
+        };
         if root_press
-            && self
-                .pressed
-                .as_ref()
-                .is_some_and(|press| press.elapsed_ms >= bicktop_core::tile_ui::DRAG_LONG_PRESS_MS)
+            && self.pressed.as_ref().is_some_and(|press| {
+                let dx = (self.pointer_x - press.start_x) as f32;
+                let dy = (self.pointer_y - press.start_y) as f32;
+                press.elapsed_ms >= bicktop_core::tile_ui::DRAG_LONG_PRESS_MS
+                    || (press.elapsed_ms >= TILE_DRAG_HOLD_MS
+                        && dx * dx + dy * dy > drag_threshold_sq)
+            })
             && self.begin_tile_drag_from_press()
         {
             changed = true;
@@ -354,10 +361,13 @@ impl App {
             };
         }
         if folder_child_press
-            && self
-                .pressed_folder_child
-                .as_ref()
-                .is_some_and(|press| press.elapsed_ms >= bicktop_core::tile_ui::DRAG_LONG_PRESS_MS)
+            && self.pressed_folder_child.as_ref().is_some_and(|press| {
+                let dx = (self.pointer_x - press.start_x) as f32;
+                let dy = (self.pointer_y - press.start_y) as f32;
+                press.elapsed_ms >= bicktop_core::tile_ui::DRAG_LONG_PRESS_MS
+                    || (press.elapsed_ms >= TILE_DRAG_HOLD_MS
+                        && dx * dx + dy * dy > drag_threshold_sq)
+            })
             && self.begin_folder_child_drag_from_press()
         {
             changed = true;
@@ -573,6 +583,63 @@ impl App {
         );
         self.start_tree_scroll_target_dip = target_tree;
         self.start_tree_scroll_dip = next_tree;
+        // Start app list auto-hiding scrollbar opacity.
+        let show_tree_bar = (self.start_tree_hovered || tree_changed)
+            && self.rail_expand_progress <= 0.25
+            && !self.nav_panel.is_open();
+        let target_bar = if show_tree_bar { 1.0_f32 } else { 0.0_f32 };
+        if (self.start_tree_scrollbar_opacity - target_bar).abs() > 0.001 {
+            let dur = self.scaled_ui_duration(if show_tree_bar { 120 } else { 180 });
+            if dur == 0 {
+                self.start_tree_scrollbar_opacity = target_bar;
+            } else {
+                let step = dt_ms_f32 / dur as f32;
+                self.start_tree_scrollbar_opacity =
+                    if target_bar > self.start_tree_scrollbar_opacity {
+                        (self.start_tree_scrollbar_opacity + step).min(1.0)
+                    } else {
+                        (self.start_tree_scrollbar_opacity - step).max(0.0)
+                    };
+            }
+            changed = true;
+        }
+        // Start app list hover reveal incoming/outgoing fade.
+        let tree_hover_dur = self.scaled_animation_duration(bicktop_core::tile_ui::HOVER_REVEAL_MS);
+        if self.start_tree_hover_visual_row != self.hovered_start_tree_row {
+            self.start_tree_hover_outgoing_row = self.start_tree_hover_visual_row;
+            self.start_tree_hover_outgoing_elapsed_ms = 0;
+            self.start_tree_hover_outgoing_start_opacity =
+                hover_reveal_progress(self.start_tree_hover_elapsed_ms, tree_hover_dur);
+            self.start_tree_hover_visual_row = self.hovered_start_tree_row;
+            self.start_tree_hover_elapsed_ms = 0;
+            changed = true;
+        }
+        if self.start_tree_hover_visual_row.is_some() {
+            if tree_hover_dur > 0 && self.start_tree_hover_elapsed_ms < tree_hover_dur {
+                self.start_tree_hover_elapsed_ms = self
+                    .start_tree_hover_elapsed_ms
+                    .saturating_add(delta_ms)
+                    .min(tree_hover_dur);
+                changed = true;
+            } else if tree_hover_dur == 0 {
+                self.start_tree_hover_elapsed_ms = 0;
+            }
+        }
+        if self.start_tree_hover_outgoing_row.is_some() {
+            if tree_hover_dur > 0 && self.start_tree_hover_outgoing_elapsed_ms < tree_hover_dur {
+                self.start_tree_hover_outgoing_elapsed_ms = self
+                    .start_tree_hover_outgoing_elapsed_ms
+                    .saturating_add(delta_ms)
+                    .min(tree_hover_dur);
+                changed = true;
+            }
+            if tree_hover_dur == 0 || self.start_tree_hover_outgoing_elapsed_ms >= tree_hover_dur {
+                self.start_tree_hover_outgoing_row = None;
+                self.start_tree_hover_outgoing_elapsed_ms = 0;
+                self.start_tree_hover_outgoing_start_opacity = 0.0;
+                changed = true;
+            }
+        }
         if tree_changed {
             changed = true;
         }
@@ -875,6 +942,16 @@ impl App {
                 self.start_tree_scroll_dip,
                 self.start_tree_scroll_target_dip,
             )
+            || (self.start_tree_scrollbar_opacity > 0.001
+                && self.start_tree_scrollbar_opacity < 0.999)
+            || (self.start_tree_hovered && self.start_tree_scrollbar_opacity < 0.999)
+            || (!self.start_tree_hovered && self.start_tree_scrollbar_opacity > 0.001)
+            || (self.animation_scale() > 0.0
+                && self.start_tree_hover_visual_row != self.hovered_start_tree_row)
+            || (self.start_tree_hover_visual_row.is_some()
+                && self.start_tree_hover_elapsed_ms
+                    < self.scaled_animation_duration(bicktop_core::tile_ui::HOVER_REVEAL_MS))
+            || self.start_tree_hover_outgoing_row.is_some()
             || smooth_scroll_is_active(self.list_scroll_dip, self.list_scroll_target_dip)
     }
 

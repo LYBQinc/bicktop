@@ -26,23 +26,28 @@ impl<'a> Painter<'a> {
         if bounds.right <= bounds.left || bounds.bottom <= bounds.top {
             return Ok(());
         }
-        self.fill_rect(bounds, NAV_LIST_SURFACE);
+        let unified = super::navigation::uses_unified_backdrop(model);
+        if !unified {
+            self.fill_rect(bounds, NAV_LIST_SURFACE);
+        }
         let toolbar = rect(
             geometry.toolbar.left,
             geometry.toolbar.top,
             geometry.toolbar.right,
             geometry.toolbar.bottom,
         );
-        self.fill_rect(toolbar, NAV_SECTION);
-        self.fill_rect(
-            rect(
-                toolbar.left,
-                toolbar.bottom - self.px(1.0).max(1.0),
-                toolbar.right,
-                toolbar.bottom,
-            ),
-            fade(NAV_OUTLINE, 0.72),
-        );
+        if !unified {
+            self.fill_rect(toolbar, NAV_SECTION);
+            self.fill_rect(
+                rect(
+                    toolbar.left,
+                    toolbar.bottom - self.px(1.0).max(1.0),
+                    toolbar.right,
+                    toolbar.bottom,
+                ),
+                fade(NAV_OUTLINE, 0.72),
+            );
+        }
         self.draw_list_toolbar(model, &geometry)?;
 
         let content = rect(
@@ -75,14 +80,16 @@ impl<'a> Painter<'a> {
                 if header.bottom > content.top && header.top < content.bottom {
                     let header_hovered =
                         model.hovered_list_header == Some(group_layout.group_index);
-                    self.fill_rect(
-                        header,
-                        if header_hovered {
-                            fade(NAV_HOVER, NAV_HOVER_OVERLAY_ALPHA)
-                        } else {
-                            fade(NAV_SECTION, 0.94)
-                        },
-                    );
+                    if !unified || header_hovered {
+                        self.fill_rect(
+                            header,
+                            if header_hovered {
+                                fade(NAV_HOVER, NAV_HOVER_OVERLAY_ALPHA)
+                            } else {
+                                fade(NAV_SECTION, 0.94)
+                            },
+                        );
+                    }
                     self.fill_rect(
                         rect(
                             header.left + self.px(8.0),
@@ -146,23 +153,39 @@ impl<'a> Painter<'a> {
                     let focused = model.selection.focused() == Some(entry_layout.tile_index);
                     let hovered = model.hovered_list_tile == Some(entry_layout.tile_index);
                     let pressed = model.pressed_list_tile == Some(entry_layout.tile_index);
-                    if selected || hovered || pressed {
-                        let fill = if pressed {
-                            fade(NAV_HOVER, NAV_PRESS_OVERLAY_ALPHA)
-                        } else if selected {
-                            fade(self.accent, 0.16)
-                        } else {
-                            fade(NAV_HOVER, NAV_HOVER_OVERLAY_ALPHA)
-                        };
+                    if selected {
                         self.round_rect(
                             row,
                             self.px(3.5),
-                            fill,
-                            if selected {
-                                fade(self.accent, 0.44)
-                            } else {
-                                fade(NAV_OUTLINE, 0.24)
-                            },
+                            fade(self.accent, if pressed { 0.24 } else { 0.16 }),
+                            fade(self.accent, 0.44),
+                            self.px(1.0).max(1.0),
+                        );
+                    }
+                    if model.settings.hover_reveal_intensity > 0.001 {
+                        self.draw_fluent_reveal_rect(
+                            row,
+                            self.px(3.5),
+                            hovered,
+                            if hovered { 1.0 } else { 0.0 },
+                            pressed,
+                            model.settings.hover_reveal_intensity,
+                            model.pointer_x,
+                            model.pointer_y,
+                        )?;
+                    } else if (hovered || pressed) && !selected {
+                        self.round_rect(
+                            row,
+                            self.px(3.5),
+                            fade(
+                                NAV_HOVER,
+                                if pressed {
+                                    NAV_PRESS_OVERLAY_ALPHA
+                                } else {
+                                    NAV_HOVER_OVERLAY_ALPHA
+                                },
+                            ),
+                            fade(NAV_OUTLINE, 0.24),
                             self.px(1.0).max(1.0),
                         );
                     }

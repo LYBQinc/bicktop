@@ -18,7 +18,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, VK_BACK, VK_ESCAPE, VK_RETURN,
+    GetCapture, ReleaseCapture, SetCapture, VK_BACK, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW,
@@ -651,7 +651,9 @@ unsafe extern "system" fn settings_window_proc(
                     .filter(|pressed| !pressed.is_slider() && Some(*pressed) == released);
                 state.set_visual(released, None);
                 state.active_slider = None;
-                let _ = unsafe { ReleaseCapture() };
+                if unsafe { GetCapture() } == hwnd {
+                    let _ = unsafe { ReleaseCapture() };
+                }
                 if let Some(id) = activate {
                     state.activate_control(id);
                 }

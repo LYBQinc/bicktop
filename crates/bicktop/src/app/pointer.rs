@@ -73,6 +73,32 @@ impl App {
                 return self.begin_group_drag(group_index);
             }
         }
+        if self.active_start_tree_drag.is_some() {
+            return self.update_active_start_tree_drag_pointer(x, y);
+        }
+        if let Some(press) = self.pressed_start_tree_drag.as_ref() {
+            let threshold = 8.0 * self.geometry().scale.max(0.1);
+            let dx = (x - press.start_x) as f32;
+            let dy = (y - press.start_y) as f32;
+            if dx * dx + dy * dy > threshold * threshold
+                && let Some(press) = self.pressed_start_tree_drag.take()
+            {
+                self.pressed_start_tree_row = None;
+                self.active_start_tree_drag = Some(ActiveStartTreeDrag {
+                    title: press.title,
+                    target: press.target,
+                    kind: press.kind,
+                    pointer_x: x,
+                    pointer_y: y,
+                    over_canvas: false,
+                    drop_preview_rect_dip: None,
+                    target_group_id: None,
+                    target_col: None,
+                    target_row: None,
+                });
+                return self.update_active_start_tree_drag_pointer(x, y);
+            }
+        }
         if self.active_group_drag.is_some() {
             return self.update_active_group_drag_pointer(x, y);
         }
@@ -255,12 +281,14 @@ impl App {
         if self.active_tile_drag.is_some()
             || self.active_group_drag.is_some()
             || self.active_folder_child_drag.is_some()
+            || self.active_start_tree_drag.is_some()
         {
             let _ = self.cancel_pointer_interaction();
             return true;
         }
         self.pressed = None;
         self.pressed_folder_child = None;
+        self.pressed_start_tree_drag = None;
         self.pressed_list_tile = None;
         self.rebound = None;
         self.tile_drag_settle = None;
@@ -459,6 +487,13 @@ impl App {
     pub fn on_lbutton_up(&mut self, x: i32, y: i32) -> bool {
         self.pointer_x = x;
         self.pointer_y = y;
+        if self.active_start_tree_drag.is_some() {
+            let _ = self.update_active_start_tree_drag_pointer(x, y);
+            return self.finish_active_start_tree_drag();
+        }
+        if self.pressed_start_tree_drag.take().is_some() {
+            release_window_capture(self.hwnd);
+        }
         if self.dragging_canvas_scrollbar.is_none()
             && self.dragging_folder_scrollbar.is_none()
             && self.handle_nav_lbutton_up(x, y)
@@ -503,6 +538,32 @@ impl App {
                 let _ = self.resize_selected(resize.preview_size);
             }
             return true;
+        }
+        if self.active_start_tree_drag.is_some() {
+            return self.update_active_start_tree_drag_pointer(x, y);
+        }
+        if let Some(press) = self.pressed_start_tree_drag.as_ref() {
+            let threshold = 8.0 * self.geometry().scale.max(0.1);
+            let dx = (x - press.start_x) as f32;
+            let dy = (y - press.start_y) as f32;
+            if dx * dx + dy * dy > threshold * threshold
+                && let Some(press) = self.pressed_start_tree_drag.take()
+            {
+                self.pressed_start_tree_row = None;
+                self.active_start_tree_drag = Some(ActiveStartTreeDrag {
+                    title: press.title,
+                    target: press.target,
+                    kind: press.kind,
+                    pointer_x: x,
+                    pointer_y: y,
+                    over_canvas: false,
+                    drop_preview_rect_dip: None,
+                    target_group_id: None,
+                    target_col: None,
+                    target_row: None,
+                });
+                return self.update_active_start_tree_drag_pointer(x, y);
+            }
         }
         if self.active_group_drag.is_some() {
             let _ = self.update_active_group_drag_pointer(x, y);

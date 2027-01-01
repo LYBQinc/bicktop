@@ -318,3 +318,51 @@ fn liquid_tile_glass_pages_have_unique_control_ids() {
         }
     }
 }
+
+#[test]
+fn sidebar_nav_and_bottom_buttons_stay_clickable_on_short_collapsed_list_page() {
+    let settings = Settings::default();
+    let layout = SettingsLayout::new_with_state(
+        SettingsPage::ListView,
+        920,
+        640,
+        1.0,
+        0.0,
+        &settings,
+        "",
+        0,
+    );
+    assert!(
+        layout.content_height_dip < 300.0,
+        "collapsed ListView should be short enough to catch the old y > content_height bug"
+    );
+    for page in SettingsPage::ALL {
+        let rect = layout
+            .control(SettingsControlId::Nav(page))
+            .expect("nav rect");
+        let cx = (rect.x + rect.width * 0.5).round() as i32;
+        let cy = (rect.y + rect.height * 0.5).round() as i32;
+        assert_eq!(
+            layout.control_at_px(cx, cy),
+            Some(SettingsControlId::Nav(page)),
+            "sidebar item {:?} must remain clickable on short collapsed ListView",
+            page
+        );
+    }
+    for id in [
+        SettingsControlId::SidebarCheckUpdates,
+        SettingsControlId::SidebarOnboarding,
+        SettingsControlId::ToggleTrayIcon,
+        SettingsControlId::Exit,
+    ] {
+        let rect = layout.control(id).expect("bottom sidebar button rect");
+        let cx = (rect.x + rect.width * 0.5).round() as i32;
+        let cy = (rect.y + rect.height * 0.5).round() as i32;
+        assert_eq!(
+            layout.control_at_px(cx, cy),
+            Some(id),
+            "bottom sidebar button {:?} must remain clickable on short collapsed ListView",
+            id
+        );
+    }
+}

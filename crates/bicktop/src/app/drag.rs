@@ -387,6 +387,8 @@ impl App {
             || self.pressed.is_some()
             || self.pressed_folder_child.is_some()
             || self.active_folder_child_drag.is_some()
+            || self.pressed_start_tree_drag.is_some()
+            || self.active_start_tree_drag.is_some()
             || self.active_tile_drag.is_some()
             || self.active_tile_resize.is_some()
             || self.active_group_drag.is_some()
@@ -418,6 +420,13 @@ impl App {
             changed = true;
         }
         if self.active_folder_child_drag.take().is_some() {
+            self.clear_regular_status();
+            changed = true;
+        }
+        if self.pressed_start_tree_drag.take().is_some() {
+            changed = true;
+        }
+        if self.active_start_tree_drag.take().is_some() {
             self.clear_regular_status();
             changed = true;
         }

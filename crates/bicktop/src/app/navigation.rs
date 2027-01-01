@@ -549,6 +549,17 @@ impl App {
         if let Some(row) = self.start_tree_row_at(x, y) {
             self.pressed_start_tree_row = Some(row);
             self.hovered_start_tree_row = Some(row);
+            let (rows, _) = self.start_tree_rows();
+            if let Some(StartAppRowKind::App { item, .. }) = rows.get(row).map(|r| &r.kind) {
+                self.pressed_start_tree_drag = Some(StartTreePressState {
+                    title: item.title.clone(),
+                    target: item.target.clone(),
+                    kind: item.kind,
+                    start_x: x,
+                    start_y: y,
+                });
+                acquire_window_capture(self.hwnd);
+            }
             return true;
         }
         geometry
@@ -774,6 +785,8 @@ impl App {
         self.rail_expand_progress = 0.0;
         self.hovered_start_tree_row = None;
         self.pressed_start_tree_row = None;
+        self.pressed_start_tree_drag = None;
+        self.active_start_tree_drag = None;
         self.start_tree_hovered = false;
         self.start_tree_scrollbar_opacity = 0.0;
         self.start_tree_hover_visual_row = None;
@@ -787,6 +800,148 @@ impl App {
         self.shell_focus_target = ShellFocusTarget::Canvas;
         self.keyboard_focus_visible = false;
         self.pending_high_surrogate = None;
+    }
+    pub(super) fn update_active_start_tree_drag_pointer(&mut self, x: i32, y: i32) -> bool {
+        self.pointer_x = x;
+        self.pointer_y = y;
+        let grid = self.geometry().grid;
+        let scale = grid.scale.max(0.1);
+        let over_canvas = (x as f32) >= grid.viewport_left && (x as f32) <= grid.viewport_right;
+        let (drop_preview_rect_dip, target_group_id, target_col, target_row) = if over_canvas {
+            let layout = self.active_grouped_layout();
+            let px_dip = (x as f32 - grid.grid_left) / scale;
+            let py_dip = (y as f32 - grid.grid_top) / scale + self.scroll_dip;
+            let gap = grid.tile_gap_dip.clamp(0.0, 16.0);
+            let stride = (bicktop_core::GRID_UNIT_DIP + gap).max(1.0);
+            let (col_span, row_span) = self.settings.default_tile_size.footprint();
+            let col_span = col_span.min(layout.columns).max(1);
+            let max_col = layout.columns.saturating_sub(col_span);
+            let target_group = layout
+                .groups
+                .iter()
+                .filter(|g| !g.collapsed)
+                .find(|g| {
+                    px_dip >= g.header_rect.x
+                        && px_dip <= g.header_rect.x + g.header_rect.width
+                        && py_dip >= g.header_rect.y
+                        && py_dip <= g.content_bottom + stride
+                })
+                .or_else(|| {
+                    layout
+                        .groups
+                        .iter()
+                        .filter(|g| !g.collapsed)
+                        .min_by(|a, b| {
+                            let acx = a.header_rect.x + a.header_rect.width * 0.5;
+                            let acy = (a.header_rect.y + a.content_bottom) * 0.5;
+                            let bcx = b.header_rect.x + b.header_rect.width * 0.5;
+                            let bcy = (b.header_rect.y + b.content_bottom) * 0.5;
+                            let ad = (px_dip - acx).powi(2) + (py_dip - acy).powi(2);
+                            let bd = (px_dip - bcx).powi(2) + (py_dip - bcy).powi(2);
+                            ad.total_cmp(&bd)
+                        })
+                });
+            if let Some(group) = target_group {
+                let content_top = group.header_rect.y
+                    + group.header_rect.height
+                    + bicktop_core::GROUP_CONTENT_GAP_DIP;
+                let w = f32::from(col_span) * bicktop_core::GRID_UNIT_DIP
+                    + f32::from(col_span.saturating_sub(1)) * gap;
+                let h = f32::from(row_span) * bicktop_core::GRID_UNIT_DIP
+                    + f32::from(row_span.saturating_sub(1)) * gap;
+                let col = ((px_dip - w * 0.5 - group.header_rect.x) / stride)
+                    .round()
+                    .clamp(0.0, f32::from(max_col)) as u16;
+                let row = ((py_dip - h * 0.5 - content_top) / stride)
+                    .round()
+                    .max(0.0)
+                    .min(u16::MAX as f32) as u16;
+                let rect = GridRect {
+                    x: group.header_rect.x + f32::from(col) * stride,
+                    y: content_top + f32::from(row) * stride,
+                    width: w,
+                    height: h,
+                };
+                (
+                    Some(rect),
+                    Some(group.group_id.clone()),
+                    Some(col),
+                    Some(row),
+                )
+            } else {
+                (None, None, None, None)
+            }
+        } else {
+            (None, None, None, None)
+        };
+
+        if let Some(drag) = self.active_start_tree_drag.as_mut() {
+            drag.pointer_x = x;
+            drag.pointer_y = y;
+            drag.over_canvas = over_canvas;
+            drag.drop_preview_rect_dip = drop_preview_rect_dip;
+            drag.target_group_id = target_group_id;
+            drag.target_col = target_col;
+            drag.target_row = target_row;
+        }
+        self.status_text = if over_canvas {
+            "松开以固定到此处".to_owned()
+        } else {
+            "拖到右侧磁贴区以固定".to_owned()
+        };
+        self.status_is_error = false;
+        true
+    }
+
+    pub(super) fn finish_active_start_tree_drag(&mut self) -> bool {
+        let Some(drag) = self.active_start_tree_drag.take() else {
+            return false;
+        };
+        release_window_capture(self.hwnd);
+        self.clear_regular_status();
+        if !drag.over_canvas {
+            return true;
+        }
+        let target_group = drag
+            .target_group_id
+            .filter(|id| self.tile_board.groups.iter().any(|g| &g.id == id))
+            .unwrap_or_else(|| {
+                self.tile_board
+                    .groups
+                    .first()
+                    .map(|g| g.id.clone())
+                    .unwrap_or_else(|| bicktop_core::DESKTOP_GROUP_ID.to_owned())
+            });
+        let norm = bicktop_core::normalize_target_key(&drag.target);
+        self.push_undo_snapshot();
+        if let Some(existing) = self
+            .tile_board
+            .tiles
+            .iter_mut()
+            .find(|t| bicktop_core::normalize_target_key(&t.target) == norm)
+        {
+            existing.group = target_group;
+            existing.grid_col = drag.target_col;
+            existing.grid_row = drag.target_row;
+            self.status_text = format!("已移动已有磁贴：{}", drag.title);
+            self.status_is_error = false;
+        } else {
+            let mut tile = Tile::new(
+                drag.kind,
+                drag.target.clone(),
+                self.settings.default_tile_size,
+                target_group,
+            );
+            tile.title_override = Some(drag.title.clone());
+            tile.grid_col = drag.target_col;
+            tile.grid_row = drag.target_row;
+            self.tile_board.tiles.push(tile);
+            self.status_text = format!("已固定到磁贴：{}", drag.title);
+            self.status_is_error = false;
+        }
+        self.tiles_pending = true;
+        self.sync_visible_icons();
+        true
     }
 }
 

@@ -501,6 +501,8 @@ impl App {
         self.pressed = None;
         self.pressed_folder_child = None;
         self.active_folder_child_drag = None;
+        self.pressed_start_tree_drag = None;
+        self.active_start_tree_drag = None;
         self.pressed_list_tile = None;
         self.active_tile_drag = None;
         self.active_group_drag = None;

@@ -462,7 +462,7 @@ impl SettingsLayout {
     pub fn control_at_px(&self, x_px: i32, y_px: i32) -> Option<SettingsControlId> {
         let x = x_px as f32 / self.scale;
         let y = y_px as f32 / self.scale;
-        if y < 0.0 || y > self.content_height_dip {
+        if y < 0.0 || y > self.height_dip.max(self.content_height_dip) {
             return None;
         }
         let hit = self

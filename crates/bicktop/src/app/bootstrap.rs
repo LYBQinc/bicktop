@@ -240,6 +240,8 @@ impl App {
             expanded_tile_folder: None,
             pressed_folder_child: None,
             active_folder_child_drag: None,
+            pressed_start_tree_drag: None,
+            active_start_tree_drag: None,
             tile_folder_expand_elapsed_ms: 0,
             tile_folder_expand_duration_ms: 0,
             pending_high_surrogate: None,

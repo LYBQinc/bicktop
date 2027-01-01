@@ -247,6 +247,8 @@ fn test_app_with_paths(board: TileBoard, settings_path: PathBuf, tiles_path: Pat
         expanded_tile_folder: None,
         pressed_folder_child: None,
         active_folder_child_drag: None,
+        pressed_start_tree_drag: None,
+        active_start_tree_drag: None,
         tile_folder_expand_elapsed_ms: 0,
         tile_folder_expand_duration_ms: 0,
         pending_high_surrogate: None,
@@ -1074,6 +1076,60 @@ fn start_tree_scrollbar_hides_when_pointer_leaves_list() {
     assert!(!app.start_tree_hovered);
     let _ = app.advance_animation_timelines(220);
     assert_eq!(app.start_tree_scrollbar_opacity, 0.0);
+}
+
+#[test]
+fn dragging_start_tree_app_onto_canvas_pins_new_tile() {
+    let mut app = test_app_with_board(TileBoard::default());
+    app.run_mode = RunMode::Start;
+    app.width = 1280;
+    app.height = 720;
+    app.scale = 1.0;
+    app.settings.left_rail.show_start_app_list = true;
+    app.start_app_tree = vec![bicktop_core::StartAppGroup {
+        letter: 'C',
+        nodes: vec![bicktop_core::StartAppNode::App(
+            bicktop_core::StartAppItem {
+                title: "Calculator".to_owned(),
+                target: r"C:\Windows\System32\calc.exe".to_owned(),
+                kind: TileSourceKind::Application,
+                is_recent: false,
+            },
+        )],
+    }];
+    app.refresh_metrics();
+    let tree = app
+        .geometry()
+        .start_app_tree_bounds
+        .expect("start tree visible");
+    let (rows, _) = app.start_tree_rows();
+    let app_row = rows
+        .iter()
+        .find(|r| matches!(r.kind, bicktop_core::StartAppRowKind::App { .. }))
+        .expect("app row present");
+    let sx = (tree.left + tree.right) / 2;
+    let sy = tree.top + (app_row.y_dip + app_row.height_dip * 0.5).round() as i32;
+    let dx = tree.right + 180;
+    let dy = 180;
+
+    assert!(app.tile_board.tiles.is_empty());
+    assert!(app.on_lbutton_down(sx, sy, false, false));
+    assert!(app.pressed_start_tree_drag.is_some());
+    assert!(app.on_pointer_move(dx, dy));
+    assert!(app.active_start_tree_drag.is_some());
+    assert!(
+        app.active_start_tree_drag
+            .as_ref()
+            .is_some_and(|d| d.over_canvas && d.drop_preview_rect_dip.is_some())
+    );
+    assert!(app.on_lbutton_up(dx, dy));
+    assert!(app.active_start_tree_drag.is_none());
+    assert_eq!(app.tile_board.tiles.len(), 1);
+    assert_eq!(app.tile_board.tiles[0].display_title(), "Calculator");
+    assert_eq!(
+        app.tile_board.tiles[0].target,
+        r"C:\Windows\System32\calc.exe"
+    );
 }
 
 mod part2;

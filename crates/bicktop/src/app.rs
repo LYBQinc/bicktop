@@ -336,6 +336,29 @@ pub struct ActiveFolderChildDrag {
     pub drop_slot_index: Option<usize>,
 }
 
+#[derive(Clone, Debug)]
+struct StartTreePressState {
+    title: String,
+    target: String,
+    kind: TileSourceKind,
+    start_x: i32,
+    start_y: i32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveStartTreeDrag {
+    pub title: String,
+    pub target: String,
+    pub kind: TileSourceKind,
+    pub pointer_x: i32,
+    pub pointer_y: i32,
+    pub over_canvas: bool,
+    pub drop_preview_rect_dip: Option<GridRect>,
+    pub target_group_id: Option<String>,
+    pub target_col: Option<u16>,
+    pub target_row: Option<u16>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TileReboundState {
     pub tile_id: String,
@@ -556,6 +579,8 @@ pub struct App {
     pressed: Option<TilePressState>,
     pressed_folder_child: Option<FolderChildPressState>,
     pub active_folder_child_drag: Option<ActiveFolderChildDrag>,
+    pressed_start_tree_drag: Option<StartTreePressState>,
+    pub active_start_tree_drag: Option<ActiveStartTreeDrag>,
     pub active_tile_drag: Option<ActiveTileDrag>,
     pub active_tile_resize: Option<ActiveTileResize>,
     pub active_group_drag: Option<ActiveGroupDrag>,

@@ -701,6 +701,7 @@ impl<'a> RenderModel<'a> {
             import_mode: app.import_mode,
             expanded_tile_folder: app.expanded_tile_folder.as_deref(),
             folder_child_drag: app.active_folder_child_drag.as_ref(),
+            start_tree_drag: app.active_start_tree_drag.as_ref(),
             tile_folder_expand_progress: if app.tile_folder_expand_duration_ms == 0 {
                 1.0
             } else {

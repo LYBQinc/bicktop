@@ -20,12 +20,12 @@ use crate::render::Frame;
 
 use super::layout::DipRect;
 
-pub const STUDIO_HEIGHT_DIP: f32 = 680.0;
+pub const STUDIO_HEIGHT_DIP: f32 = 708.0;
 const HEADER_H: f32 = 34.0;
 const STAGE_H: f32 = 212.0;
 const INSPECTOR_H: f32 = 228.0;
 const DOCK_TABS_H: f32 = 30.0;
-const DOCK_CARDS_H: f32 = 148.0;
+const DOCK_CARDS_H: f32 = 176.0;
 const GAP: f32 = 8.0;
 
 const SWATCH_COLORS: [RgbColor; 12] = [
@@ -92,6 +92,7 @@ enum Hit {
     CurveKnot(usize),
     Slider(u8),
     CategoryTab(usize),
+    TogglePreviewCalibration,
     DockCard(usize),
 }
 
@@ -121,6 +122,7 @@ pub struct EmbeddedFilterAxisState {
     pub selected_idx: Option<usize>,
     pub active_category: GlassFilterCategory,
     pub curve_channel: CurveChannel,
+    pub show_preview_calibration: bool,
     hover: Hit,
     drag: Option<DragKind>,
     drop_insert_idx: Option<usize>,
@@ -133,6 +135,7 @@ impl Default for EmbeddedFilterAxisState {
             selected_idx: Some(0),
             active_category: GlassFilterCategory::Volumetric,
             curve_channel: CurveChannel::Master,
+            show_preview_calibration: true,
             hover: Hit::None,
             drag: None,
             drop_insert_idx: None,
@@ -326,6 +329,10 @@ impl EmbeddedFilterAxisState {
                     return (true, false, false);
                 }
                 (false, false, false)
+            }
+            Hit::TogglePreviewCalibration => {
+                self.show_preview_calibration = !self.show_preview_calibration;
+                (true, false, false)
             }
             Hit::DockCard(i) => {
                 if let Some(&kind) = self.active_category.kinds().get(i) {
@@ -591,13 +598,13 @@ fn preset_btn_rect(b: DipRect, idx: usize) -> DipRect {
     }
 }
 fn slice_rects(st: DipRect, count: usize) -> Vec<DipRect> {
-    let left = st.x + 86.0;
-    let right = st.right() - 78.0;
+    let left = st.x + 82.0;
+    let right = st.right() - 104.0;
     let span = (right - left).max(100.0);
     if count == 0 {
         return Vec::new();
     }
-    let slice_w = (span / count as f32).clamp(36.0, 74.0) - 7.0;
+    let slice_w = (span / count as f32).clamp(34.0, 68.0) - 6.0;
     let step = if count == 1 {
         0.0
     } else {
@@ -610,7 +617,7 @@ fn slice_rects(st: DipRect, count: usize) -> Vec<DipRect> {
             } else {
                 left + i as f32 * step
             };
-            DipRect::new(x, st.y + 38.0, slice_w, 134.0)
+            DipRect::new(x, st.y + 42.0, slice_w, 128.0)
         })
         .collect()
 }
@@ -676,12 +683,18 @@ fn slider_rect(b: DipRect, kind: GlassFilterKind, row: usize) -> DipRect {
     };
     DipRect::new(sx, sy, sw, 26.0)
 }
+fn calibration_toggle_rect(b: DipRect) -> DipRect {
+    let y = tabs_y(b);
+    let w = 78.0_f32;
+    DipRect::new(b.right() - w, y + 2.0, w, DOCK_TABS_H - 4.0)
+}
 fn category_tab_rect(b: DipRect, idx: usize) -> DipRect {
     let y = tabs_y(b);
-    let start_x = b.x + 76.0;
-    let avail = (b.width - 76.0).max(240.0);
-    let gap = 6.0;
-    let w = ((avail - gap * 5.0) / 6.0).min(88.0);
+    let start_x = b.x + 62.0;
+    let right_limit = calibration_toggle_rect(b).x - 8.0;
+    let avail = (right_limit - start_x).max(200.0);
+    let gap = 5.0;
+    let w = ((avail - gap * 5.0) / 6.0).min(78.0);
     DipRect::new(start_x + idx as f32 * (w + gap), y, w, DOCK_TABS_H)
 }
 fn dock_card_rect(b: DipRect, idx: usize, total: usize) -> DipRect {
@@ -1237,6 +1250,9 @@ fn hit_test(
             }
         }
     }
+    if calibration_toggle_rect(bounds).contains(x, y) {
+        return Hit::TogglePreviewCalibration;
+    }
     for i in 0..GlassFilterCategory::ALL.len() {
         if category_tab_rect(bounds, i).contains(x, y) {
             return Hit::CategoryTab(i);
@@ -1388,6 +1404,416 @@ fn draw_text(
             r.y * s,
             r.width.max(1.0) * s,
             r.height.max(1.0) * s,
+        );
+    }
+}
+
+fn draw_optical_element(
+    t: &ID2D1RenderTarget,
+    layer: &GlassFilterLayer,
+    r: DipRect,
+    selected: bool,
+    hov: bool,
+    s: f32,
+) {
+    let acc = layer.kind.accent_rgb();
+    let en = if layer.enabled { 1.0_f32 } else { 0.30_f32 };
+    let border_col = if selected {
+        c_rgba(acc, 1.0)
+    } else if hov {
+        c_white(0.86)
+    } else {
+        c_rgba(acc, 0.72 * en)
+    };
+    let border_w = if selected { 1.9 } else { 1.2 };
+    let cx = r.x + r.width * 0.5;
+    let cy = r.y + r.height * 0.5;
+
+    match layer.kind {
+        GlassFilterKind::MacroLens => {
+            // Round physical glass lens (convex/concave) in metallic ring
+            let rx = (r.width * 0.44).clamp(10.0, 18.0);
+            let ry = (r.height * 0.44).clamp(22.0, 38.0);
+            if let Ok(b) = unsafe { t.CreateSolidColorBrush(&c_rgba(acc, 0.24 * en), None) } {
+                unsafe {
+                    t.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 {
+                                x: cx * s,
+                                y: cy * s,
+                            },
+                            radiusX: rx * s,
+                            radiusY: ry * s,
+                        },
+                        &b,
+                    );
+                }
+            }
+            if let Ok(b) = unsafe { t.CreateSolidColorBrush(&border_col, None) } {
+                unsafe {
+                    t.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 {
+                                x: cx * s,
+                                y: cy * s,
+                            },
+                            radiusX: rx * s,
+                            radiusY: ry * s,
+                        },
+                        &b,
+                        (border_w + 0.4) * s,
+                        None,
+                    );
+                }
+            }
+            // Curved optical highlight inside lens (convex vs concave feel)
+            let curve_dx = if layer.param1 >= 0.0 {
+                -rx * 0.35
+            } else {
+                rx * 0.30
+            };
+            draw_line(
+                t,
+                (cx + curve_dx, cy - ry * 0.55),
+                (cx + curve_dx * 0.6, cy + ry * 0.15),
+                c_white(0.55 * en),
+                1.5,
+                s,
+            );
+            draw_circle(
+                t,
+                cx + curve_dx * 0.55,
+                cy + ry * 0.34,
+                1.3,
+                c_white(0.50 * en),
+                s,
+            );
+        }
+        GlassFilterKind::ShapeMask => {
+            // Dark matte aperture frame with corner-mask cutout matching `layer.mask_style`
+            fill_round(
+                t,
+                r,
+                3.0,
+                c_rgba([0x1A, 0x1E, 0x26], 0.94 * en),
+                Some((border_col, border_w)),
+                s,
+            );
+            let cut_r = match layer.mask_style {
+                WindowCornerMask::Sharp => 0.0,
+                WindowCornerMask::Rounded => 6.0,
+                WindowCornerMask::Squircle => 9.0,
+                WindowCornerMask::Chamfer => 2.0,
+            };
+            let inner = DipRect::new(r.x + 5.0, r.y + 8.0, r.width - 10.0, r.height - 16.0);
+            fill_round(
+                t,
+                inner,
+                cut_r,
+                c_rgba([0x4C, 0xC2, 0xFF], 0.22 * en),
+                Some((c_white(0.75 * en), 1.1)),
+                s,
+            );
+        }
+        GlassFilterKind::EdgeBevel => {
+            // Thick prismatic chamfered crystal plate
+            fill_round(
+                t,
+                DipRect::new(r.x + 3.5, r.y - 2.0, r.width, r.height),
+                4.0,
+                c_rgba([0xB4, 0x6C, 0xFF], 0.18 * en),
+                Some((c_rgba([0x80, 0xE5, 0xFF], 0.50 * en), 1.0)),
+                s,
+            );
+            fill_round(
+                t,
+                r,
+                4.0,
+                c_rgba([0x4C, 0xC2, 0xFF], 0.22 * en),
+                Some((border_col, border_w)),
+                s,
+            );
+            draw_line(
+                t,
+                (r.x + 4.0, r.y + 10.0),
+                (r.right() - 4.0, r.bottom() - 16.0),
+                c_white(0.45 * en),
+                1.4,
+                s,
+            );
+            draw_line(
+                t,
+                (r.x + 6.0, r.y + 20.0),
+                (r.right() - 6.0, r.bottom() - 6.0),
+                c_rgba([0x80, 0xE5, 0xFF], 0.40 * en),
+                1.0,
+                s,
+            );
+        }
+        GlassFilterKind::OpticalMosaic => {
+            // 3x3 etched microlens array plate
+            fill_round(
+                t,
+                r,
+                3.5,
+                c_rgba(acc, 0.18 * en),
+                Some((border_col, border_w)),
+                s,
+            );
+            let cols = 3usize;
+            let rows = 5usize;
+            let cw = (r.width - 8.0) / cols as f32;
+            let ch = (r.height - 10.0) / rows as f32;
+            for gy in 0..rows {
+                for gx in 0..cols {
+                    let cell = DipRect::new(
+                        r.x + 4.0 + gx as f32 * cw + 0.8,
+                        r.y + 5.0 + gy as f32 * ch + 0.8,
+                        (cw - 1.6).max(2.0),
+                        (ch - 1.6).max(2.0),
+                    );
+                    let shade = if (gx + gy) % 2 == 0 { 0.42 } else { 0.16 };
+                    fill_round(
+                        t,
+                        cell,
+                        1.0,
+                        c_rgba(acc, shade * en),
+                        Some((c_white(0.35 * en), 0.6)),
+                        s,
+                    );
+                }
+            }
+        }
+        GlassFilterKind::PebbleRipple => {
+            // Undulating wave-textured pebble glass plate
+            fill_round(
+                t,
+                r,
+                5.0,
+                c_rgba(acc, 0.22 * en),
+                Some((border_col, border_w)),
+                s,
+            );
+            for k in 0..4 {
+                let y0 = r.y + 16.0 + k as f32 * (r.height - 30.0) / 3.0;
+                draw_line(
+                    t,
+                    (r.x + 4.0, y0 + 4.0),
+                    (cx, y0 - 4.0),
+                    c_white(0.42 * en),
+                    1.2,
+                    s,
+                );
+                draw_line(
+                    t,
+                    (cx, y0 - 4.0),
+                    (r.right() - 4.0, y0 + 3.0),
+                    c_white(0.30 * en),
+                    1.2,
+                    s,
+                );
+            }
+        }
+        GlassFilterKind::Tint | GlassFilterKind::ScreenBright => {
+            // Colored optical gel plate matching `layer.color` (Sketch 2 yellow plate)
+            let gel = layer.color.channels();
+            fill_round(
+                t,
+                DipRect::new(r.x + 3.0, r.y - 1.5, r.width, r.height),
+                3.0,
+                c_rgba(gel, 0.25 * en),
+                Some((c_rgba(gel, 0.55 * en), 0.9)),
+                s,
+            );
+            fill_round(
+                t,
+                r,
+                3.0,
+                c_rgba(gel, 0.62 * en),
+                Some((border_col, border_w)),
+                s,
+            );
+            draw_line(
+                t,
+                (r.x + 5.0, r.y + 8.0),
+                (r.right() - 5.0, r.bottom() - 12.0),
+                c_white(0.34 * en),
+                1.3,
+                s,
+            );
+        }
+        GlassFilterKind::FrostedBlur | GlassFilterKind::MistHaze => {
+            // Satin milky frosted diffuser glass
+            fill_round(
+                t,
+                r,
+                4.0,
+                c_white(0.34 * en),
+                Some((border_col, border_w)),
+                s,
+            );
+            fill_round(
+                t,
+                DipRect::new(r.x + 3.0, r.y + 4.0, r.width - 6.0, r.height - 8.0),
+                2.5,
+                c_rgba([0xDC, 0xE8, 0xF5], 0.24 * en),
+                None,
+                s,
+            );
+        }
+        GlassFilterKind::MicroScratch => {
+            fill_round(
+                t,
+                r,
+                3.0,
+                c_rgba([0x90, 0xA8, 0xC0], 0.16 * en),
+                Some((border_col, border_w)),
+                s,
+            );
+            draw_line(
+                t,
+                (r.x + 3.0, r.y + 16.0),
+                (r.right() - 3.0, r.y + 38.0),
+                c_white(0.60 * en),
+                1.0,
+                s,
+            );
+            draw_line(
+                t,
+                (r.x + 4.0, r.y + 48.0),
+                (r.right() - 4.0, r.y + 32.0),
+                c_white(0.50 * en),
+                0.9,
+                s,
+            );
+            draw_line(
+                t,
+                (r.x + 3.0, r.bottom() - 16.0),
+                (r.right() - 3.0, r.bottom() - 30.0),
+                c_white(0.45 * en),
+                0.9,
+                s,
+            );
+        }
+        GlassFilterKind::GlareHighlight => {
+            fill_round(
+                t,
+                r,
+                3.0,
+                c_rgba(acc, 0.20 * en),
+                Some((border_col, border_w)),
+                s,
+            );
+            draw_line(
+                t,
+                (r.x + 3.0, r.y + 22.0),
+                (r.right() - 3.0, r.bottom() - 26.0),
+                c_white(0.70 * en),
+                3.6,
+                s,
+            );
+            draw_line(
+                t,
+                (r.x + 4.0, r.y + 14.0),
+                (r.right() - 4.0, r.bottom() - 34.0),
+                c_white(0.45 * en),
+                1.2,
+                s,
+            );
+        }
+        GlassFilterKind::Dimming => {
+            fill_round(
+                t,
+                r,
+                3.0,
+                c_rgba([0x0A, 0x0C, 0x10], 0.80 * en),
+                Some((border_col, border_w)),
+                s,
+            );
+            draw_line(
+                t,
+                (r.x + 4.0, r.y + 12.0),
+                (r.right() - 4.0, r.bottom() - 14.0),
+                c_white(0.18 * en),
+                1.2,
+                s,
+            );
+        }
+        GlassFilterKind::ColorBalance => {
+            fill_round(
+                t,
+                r,
+                3.5,
+                c_rgba([0x18, 0x1D, 0x26], 0.72 * en),
+                Some((border_col, border_w)),
+                s,
+            );
+            let sw = (r.width - 6.0) / 3.0;
+            for (ci, rgb) in [[0xFF, 0x5E, 0x5E], [0x5E, 0xE0, 0x7A], [0x55, 0xB6, 0xFF]]
+                .iter()
+                .enumerate()
+            {
+                fill_round(
+                    t,
+                    DipRect::new(r.x + 3.0 + ci as f32 * sw, r.y + 6.0, sw, r.height - 12.0),
+                    1.0,
+                    c_rgba(*rgb, 0.50 * en),
+                    None,
+                    s,
+                );
+            }
+        }
+        GlassFilterKind::ToneCurve => {
+            // Live miniature tone-curve calibration plate
+            fill_round(
+                t,
+                r,
+                3.5,
+                c_rgba([0x10, 0x14, 0x1C], 0.90 * en),
+                Some((border_col, border_w)),
+                s,
+            );
+            let mut prev = (0.0_f32, 0.0_f32);
+            for k in 0..=10 {
+                let u = k as f32 / 10.0;
+                let v = eval_curve_cpu(u, &layer.curve_master);
+                let px = r.x + 4.0 + (r.width - 8.0) * u;
+                let py = r.bottom() - 12.0 - (r.height - 24.0) * v;
+                if k > 0 {
+                    draw_line(t, prev, (px, py), c_rgba(acc, 0.96 * en), 1.6, s);
+                }
+                prev = (px, py);
+            }
+        }
+        _ => {
+            // Cinematic Look plates
+            fill_round(
+                t,
+                r,
+                3.5,
+                c_rgba(acc, 0.42 * en),
+                Some((border_col, border_w)),
+                s,
+            );
+            draw_line(
+                t,
+                (r.x + 4.0, r.y + 10.0),
+                (r.right() - 4.0, r.bottom() - 16.0),
+                c_white(0.32 * en),
+                1.3,
+                s,
+            );
+        }
+    }
+
+    if !layer.enabled {
+        draw_line(
+            t,
+            (r.x + 3.0, r.y + 3.0),
+            (r.right() - 3.0, r.bottom() - 3.0),
+            c_rgba([0xFF, 0x5E, 0x5E], 0.72),
+            1.4,
+            s,
         );
     }
 }
@@ -1653,166 +2079,320 @@ pub fn draw_embedded_filter_axis(
         btn(preset_btn_rect(bounds, i), label, false, is_hit, false);
     }
 
-    // --- 1. OPTICAL BENCH STAGE ---
+    // --- 1. SKEUOMORPHIC PHYSICS OPTICAL BENCH STAGE ---
     let st = stage_rect(bounds);
     fill_round(
         t,
         st,
         8.0,
-        c_rgba([0x10, 0x14, 0x1B], 1.0),
-        Some((c_rgba([0x4C, 0xC2, 0xFF], 0.34), 1.2)),
+        c_rgba([0x0D, 0x11, 0x17], 1.0),
+        Some((c_rgba([0x4C, 0xC2, 0xFF], 0.30), 1.2)),
         s,
     );
-    // Subtle millimeter ruler ticks along bottom edge of optical bench
-    let tick_count = 32;
-    for i in 1..tick_count {
-        let tx = st.x + 14.0 + (st.width - 28.0) * (i as f32 / tick_count as f32);
-        let th = if i % 4 == 0 { 8.0 } else { 4.0 };
-        draw_line(
-            t,
-            (tx, st.bottom() - th),
-            (tx, st.bottom() - 1.0),
-            c_white(if i % 4 == 0 { 0.18 } else { 0.08 }),
-            1.0,
-            s,
-        );
-    }
     draw_text(
         t,
         text,
-        "背景光线穿过滤镜片到达观察者 · 拖入卡片添加，左右拖动排序，右键或 × 删除",
-        DipRect::new(st.x + 14.0, st.y + 8.0, st.width - 28.0, 18.0),
+        "物理实验光具座 · 背景光线穿过滤镜到达观察者 · 拖入卡片添加，左右拖动排序，右键或 × 删除",
+        DipRect::new(st.x + 14.0, st.y + 6.0, st.width - 28.0, 18.0),
         10.5,
         WEIGHT_NORMAL,
         HAlign::Left,
-        c_white(0.55),
+        c_white(0.56),
         s,
     );
 
-    // Eye assembly (left)
+    // Metallic horizontal optical bench guide rail + groove + ruler ticks + feet
+    let rail_y = st.bottom() - 28.0;
+    let rail_l = st.x + 18.0;
+    let rail_r = st.right() - 18.0;
+    let rail_w = (rail_r - rail_l).max(60.0);
+    // Support feet
+    for fx in [rail_l + 6.0, rail_r - 22.0] {
+        fill_round(
+            t,
+            DipRect::new(fx, rail_y + 10.0, 16.0, 10.0),
+            2.0,
+            c_rgba([0x1E, 0x24, 0x2E], 1.0),
+            Some((c_white(0.18), 0.9)),
+            s,
+        );
+    }
+    // Main brushed gunmetal rail body
+    fill_round(
+        t,
+        DipRect::new(rail_l, rail_y, rail_w, 12.0),
+        2.5,
+        c_rgba([0x2A, 0x31, 0x3C], 1.0),
+        Some((c_white(0.24), 1.0)),
+        s,
+    );
+    // Top specular highlight bevel
+    draw_line(
+        t,
+        (rail_l + 2.0, rail_y + 1.4),
+        (rail_r - 2.0, rail_y + 1.4),
+        c_white(0.32),
+        1.1,
+        s,
+    );
+    // Recessed sliding groove
+    fill_round(
+        t,
+        DipRect::new(rail_l + 4.0, rail_y + 4.5, rail_w - 8.0, 3.0),
+        1.0,
+        c_rgba([0x0D, 0x10, 0x15], 1.0),
+        None,
+        s,
+    );
+    // Millimeter/centimeter graduation ruler ticks
+    let tick_count = 40;
+    for i in 1..tick_count {
+        let tx = rail_l + 8.0 + (rail_w - 16.0) * (i as f32 / tick_count as f32);
+        let major = i % 5 == 0;
+        let th = if major { 6.5 } else { 3.5 };
+        draw_line(
+            t,
+            (tx, rail_y + 12.0),
+            (tx, rail_y + 12.0 + th),
+            c_white(if major { 0.34 } else { 0.14 }),
+            if major { 1.1 } else { 0.8 },
+            s,
+        );
+    }
+
+    // Left end: Physics-textbook observer eye (`观察者`)
     let eye_x = st.x + 42.0;
-    let ray_y = st.y + 106.0;
+    let ray_y = st.y + 100.0;
     draw_line(
         t,
-        (eye_x - 20.0, ray_y),
-        (eye_x, ray_y - 12.0),
-        c_white(0.92),
-        1.8,
+        (eye_x - 19.0, ray_y),
+        (eye_x + 16.0, ray_y - 14.0),
+        c_white(0.90),
+        1.7,
         s,
     );
     draw_line(
         t,
-        (eye_x - 20.0, ray_y),
-        (eye_x, ray_y + 12.0),
-        c_white(0.92),
-        1.8,
+        (eye_x - 19.0, ray_y),
+        (eye_x + 16.0, ray_y + 14.0),
+        c_white(0.90),
+        1.7,
+        s,
+    );
+    // Lash / cornea cap ticks matching Sketch 2
+    draw_line(
+        t,
+        (eye_x + 14.0, ray_y - 13.0),
+        (eye_x + 19.0, ray_y - 17.0),
+        c_white(0.75),
+        1.3,
         s,
     );
     draw_line(
         t,
-        (eye_x, ray_y - 12.0),
-        (eye_x + 19.0, ray_y),
-        c_white(0.92),
-        1.8,
+        (eye_x + 14.0, ray_y + 13.0),
+        (eye_x + 19.0, ray_y + 17.0),
+        c_white(0.75),
+        1.3,
         s,
     );
-    draw_line(
-        t,
-        (eye_x, ray_y + 12.0),
-        (eye_x + 19.0, ray_y),
-        c_white(0.92),
-        1.8,
-        s,
-    );
-    draw_circle(t, eye_x - 1.0, ray_y, 5.8, c_rgba(accent_rgb, 0.90), s);
+    stroke_circle(t, eye_x + 2.0, ray_y, 9.5, c_white(0.65), 1.3, s);
+    draw_circle(t, eye_x + 4.5, ray_y, 5.2, c_rgba(accent_rgb, 0.92), s);
     draw_circle(
         t,
-        eye_x - 1.0,
+        eye_x + 5.8,
         ray_y,
-        2.8,
+        2.5,
         c_rgba([0x0A, 0x0E, 0x14], 1.0),
         s,
     );
-    draw_circle(t, eye_x + 0.8, ray_y - 1.8, 1.4, c_white(0.95), s);
+    draw_circle(t, eye_x + 6.8, ray_y - 1.8, 1.3, c_white(0.96), s);
     draw_text(
         t,
         text,
         "观察者",
-        DipRect::new(eye_x - 28.0, ray_y + 20.0, 56.0, 16.0),
-        10.5,
+        DipRect::new(eye_x - 24.0, ray_y + 20.0, 52.0, 16.0),
+        10.0,
         WEIGHT_NORMAL,
         HAlign::Center,
-        c_white(0.62),
+        c_white(0.66),
         s,
     );
 
-    // Background plane (right)
-    let bg_x = st.right() - 48.0;
-    fill_round(
+    // Right end: Tilted 3D Demo Background Screen mounted on a rail carriage
+    let scr_cx = st.right() - 56.0;
+    let scr_rect = DipRect::new(scr_cx - 34.0, st.y + 42.0, 68.0, 112.0);
+    // Stand stem + rail clamp
+    draw_line(
         t,
-        DipRect::new(bg_x + 4.0, st.y + 42.0, 10.0, 132.0),
-        2.5,
-        c_rgba([0x4C, 0xC2, 0xFF], 0.12),
-        Some((c_rgba([0x4C, 0xC2, 0xFF], 0.35), 1.0)),
+        (scr_cx, scr_rect.bottom()),
+        (scr_cx, rail_y + 2.0),
+        c_rgba([0x9A, 0xA8, 0xB8], 0.90),
+        3.2,
         s,
     );
     fill_round(
         t,
-        DipRect::new(bg_x, st.y + 38.0, 10.0, 132.0),
+        DipRect::new(scr_cx - 10.0, rail_y - 3.0, 20.0, 16.0),
         2.5,
-        c_rgba([0x4C, 0xC2, 0xFF], 0.28),
-        Some((c_rgba([0x80, 0xE5, 0xFF], 0.88), 1.3)),
+        c_rgba([0x39, 0x42, 0x50], 1.0),
+        Some((c_white(0.32), 1.0)),
+        s,
+    );
+    draw_circle(t, scr_cx, rail_y + 5.0, 2.2, c_white(0.65), s);
+    // Outer bezel + slight 3D rear edge
+    fill_round(
+        t,
+        DipRect::new(
+            scr_rect.x + 3.0,
+            scr_rect.y + 2.0,
+            scr_rect.width,
+            scr_rect.height,
+        ),
+        4.0,
+        c_rgba([0x19, 0x22, 0x2E], 0.95),
+        Some((c_rgba([0x4C, 0xC2, 0xFF], 0.35), 1.0)),
+        s,
+    );
+    let landscape = super::filter_axis_preview::base_landscape_bgra();
+    super::filter_axis_preview::draw_bgra_bitmap(
+        t,
+        scr_rect,
+        super::filter_axis_preview::PREVIEW_W,
+        super::filter_axis_preview::PREVIEW_H,
+        &landscape,
+        4.0,
+        s,
+    );
+    fill_round(
+        t,
+        scr_rect,
+        4.0,
+        c_rgba([0, 0, 0], 0.0),
+        Some((c_rgba([0x80, 0xE5, 0xFF], 0.85), 1.4)),
         s,
     );
     draw_text(
         t,
         text,
-        "背景",
-        DipRect::new(bg_x - 18.0, st.y + 174.0, 46.0, 16.0),
-        10.5,
-        WEIGHT_NORMAL,
+        "演示背景",
+        DipRect::new(scr_rect.x, scr_rect.y + 2.0, scr_rect.width, 16.0),
+        9.0,
+        WEIGHT_SEMI_BOLD,
         HAlign::Center,
-        c_rgba([0x80, 0xE5, 0xFF], 0.92),
+        c_white(0.92),
         s,
     );
 
-    // Glowing optical ray beam
+    // Luminous optical axis ray passing through all elements from screen to observer
     draw_line(
         t,
-        (eye_x + 19.0, ray_y),
-        (bg_x, ray_y),
-        c_rgba([0x4C, 0xC2, 0xFF], 0.28),
-        5.5,
+        (eye_x + 16.0, ray_y),
+        (scr_rect.x, ray_y),
+        c_rgba([0x4C, 0xC2, 0xFF], 0.24),
+        6.0,
         s,
     );
     draw_line(
         t,
-        (eye_x + 19.0, ray_y),
-        (bg_x, ray_y),
-        c_rgba([0x92, 0xEC, 0xFF], 0.95),
-        1.7,
+        (eye_x + 16.0, ray_y),
+        (scr_rect.x, ray_y),
+        c_rgba([0x96, 0xED, 0xFF], 0.95),
+        1.6,
         s,
     );
 
-    // Beveled glass filter slices
+    // Characteristic physical optical elements mounted on sliding carriages
     let slices = slice_rects(st, stack.layers.len());
     for (i, (layer, r)) in stack.layers.iter().zip(slices.iter()).enumerate() {
         let selected = state.selected_idx == Some(i);
         let hov = state.hover == Hit::Slice(i) || state.hover == Hit::SliceRemove(i);
         let acc = layer.kind.accent_rgb();
         let lifted = if selected {
-            DipRect::new(r.x, r.y - 5.0, r.width, r.height)
+            DipRect::new(r.x, r.y - 4.0, r.width, r.height)
         } else {
             *r
         };
+        let cx = lifted.x + lifted.width * 0.5;
+        let elem_top = lifted.y + 10.0;
+        let elem_bottom = lifted.bottom() - 28.0;
+        let elem_h = (elem_bottom - elem_top).max(52.0);
+        let elem_w = (lifted.width - 8.0).clamp(22.0, 44.0);
+        let elem_rect = DipRect::new(cx - elem_w * 0.5, elem_top, elem_w, elem_h);
+
+        // Vertical stainless steel post + sliding rail carriage base
+        draw_line(
+            t,
+            (cx, elem_bottom),
+            (cx, rail_y + 1.0),
+            c_rgba([0x9A, 0xA8, 0xB8], if layer.enabled { 0.88 } else { 0.35 }),
+            2.6,
+            s,
+        );
+        let base_w = (lifted.width * 0.62).clamp(20.0, 32.0);
+        let base_rect = DipRect::new(cx - base_w * 0.5, rail_y - 3.5, base_w, 16.5);
+        fill_round(
+            t,
+            base_rect,
+            2.5,
+            if selected {
+                c_rgba([0x28, 0x35, 0x46], 1.0)
+            } else {
+                c_rgba([0x26, 0x2D, 0x38], 1.0)
+            },
+            Some((
+                if selected {
+                    c_rgba(acc, 0.96)
+                } else if hov {
+                    c_white(0.55)
+                } else {
+                    c_white(0.22)
+                },
+                if selected { 1.5 } else { 1.0 },
+            )),
+            s,
+        );
+        // Tiny carriage intensity bar / LED dot
+        let frac = (layer.intensity / layer.kind.intensity_limits().1.max(0.01)).clamp(0.0, 1.0);
+        let gauge_bg = DipRect::new(
+            base_rect.x + 3.0,
+            base_rect.bottom() - 5.0,
+            base_rect.width - 6.0,
+            2.5,
+        );
+        fill_round(t, gauge_bg, 1.2, c_white(0.14), None, s);
+        if layer.enabled {
+            fill_round(
+                t,
+                DipRect::new(gauge_bg.x, gauge_bg.y, gauge_bg.width * frac, 2.5),
+                1.2,
+                c_rgba(acc, 0.95),
+                None,
+                s,
+            );
+        }
+        draw_circle(
+            t,
+            cx,
+            base_rect.y + 5.2,
+            2.0,
+            if selected {
+                c_rgba(acc, 1.0)
+            } else {
+                c_white(0.45)
+            },
+            s,
+        );
+
+        // Selection aura
         if selected {
             fill_round(
                 t,
                 DipRect::new(
-                    lifted.x - 3.0,
-                    lifted.y - 3.0,
-                    lifted.width + 6.0,
-                    lifted.height + 6.0,
+                    elem_rect.x - 4.0,
+                    elem_rect.y - 4.0,
+                    elem_rect.width + 8.0,
+                    elem_rect.height + 8.0,
                 ),
                 8.0,
                 c_rgba(acc, 0.14),
@@ -1820,43 +2400,50 @@ pub fn draw_embedded_filter_axis(
                 s,
             );
         }
-        fill_round(
+
+        // Physical optical element shape per GlassFilterKind
+        draw_optical_element(t, layer, elem_rect, selected, hov, s);
+
+        // Order index badge above top-left & short label pill below
+        draw_text(
             t,
-            lifted,
-            6.0,
-            c_rgba(acc, if layer.enabled { 0.24 } else { 0.06 }),
-            Some((
-                if selected {
-                    c_rgba(acc, 1.0)
-                } else if hov {
-                    c_white(0.72)
-                } else {
-                    c_rgba(acc, if layer.enabled { 0.52 } else { 0.20 })
-                },
-                if selected { 2.0 } else { 1.1 },
-            )),
+            text,
+            &format!("#{}", i + 1),
+            DipRect::new(lifted.x, lifted.y - 6.0, lifted.width - 14.0, 15.0),
+            9.5,
+            WEIGHT_SEMI_BOLD,
+            HAlign::Left,
+            c_rgba(acc, if layer.enabled { 0.95 } else { 0.38 }),
             s,
         );
-        // Diagonal Fresnel sheen
-        draw_line(
+        let pill = DipRect::new(lifted.x + 1.0, elem_bottom + 4.0, lifted.width - 2.0, 18.0);
+        fill_round(
             t,
-            (lifted.x + lifted.width * 0.20, lifted.y + 18.0),
-            (lifted.x + lifted.width * 0.80, lifted.bottom() - 22.0),
-            c_white(if layer.enabled { 0.24 } else { 0.05 }),
-            1.4,
+            pill,
+            3.5,
+            c_rgba([0x12, 0x17, 0x20], if layer.enabled { 0.90 } else { 0.65 }),
+            Some((
+                if selected {
+                    c_rgba(acc, 0.72)
+                } else {
+                    c_white(0.10)
+                },
+                0.8,
+            )),
             s,
         );
         draw_text(
             t,
             text,
-            &format!("#{}", i + 1),
-            DipRect::new(lifted.x + 2.0, lifted.y + 4.0, lifted.width - 18.0, 16.0),
+            layer.kind.short_label(),
+            pill,
             10.0,
             WEIGHT_SEMI_BOLD,
-            HAlign::Left,
-            c_rgba(acc, if layer.enabled { 0.95 } else { 0.40 }),
+            HAlign::Center,
+            c_white(if layer.enabled { 0.96 } else { 0.40 }),
             s,
         );
+
         if hov || selected {
             let rm = slice_remove_rect(lifted);
             let rm_hov = state.hover == Hit::SliceRemove(i);
@@ -1865,11 +2452,11 @@ pub fn draw_embedded_filter_axis(
                 rm,
                 4.0,
                 if rm_hov {
-                    c_rgba([0xD1, 0x34, 0x38], 0.85)
+                    c_rgba([0xD1, 0x34, 0x38], 0.90)
                 } else {
-                    c_white(0.12)
+                    c_rgba([0x1A, 0x1F, 0x29], 0.90)
                 },
-                None,
+                Some((c_white(0.24), 0.8)),
                 s,
             );
             draw_text(
@@ -1880,47 +2467,7 @@ pub fn draw_embedded_filter_axis(
                 10.5,
                 WEIGHT_SEMI_BOLD,
                 HAlign::Center,
-                c_white(0.95),
-                s,
-            );
-        }
-        // Dark pill behind label so ray passes cleanly behind text
-        let pill = DipRect::new(lifted.x + 3.0, lifted.y + 52.0, lifted.width - 6.0, 26.0);
-        fill_round(
-            t,
-            pill,
-            4.0,
-            c_rgba([0x10, 0x14, 0x1B], if layer.enabled { 0.88 } else { 0.65 }),
-            None,
-            s,
-        );
-        draw_text(
-            t,
-            text,
-            layer.kind.short_label(),
-            pill,
-            11.5,
-            WEIGHT_SEMI_BOLD,
-            HAlign::Center,
-            c_white(if layer.enabled { 0.96 } else { 0.40 }),
-            s,
-        );
-        // Bottom live intensity micro-bar
-        let frac = (layer.intensity / layer.kind.intensity_limits().1.max(0.01)).clamp(0.0, 1.0);
-        let bar_bg = DipRect::new(
-            lifted.x + 6.0,
-            lifted.bottom() - 18.0,
-            lifted.width - 12.0,
-            4.0,
-        );
-        fill_round(t, bar_bg, 2.0, c_white(0.14), None, s);
-        if layer.enabled {
-            fill_round(
-                t,
-                DipRect::new(bar_bg.x, bar_bg.y, bar_bg.width * frac, 4.0),
-                2.0,
-                c_rgba(acc, 0.92),
-                None,
+                c_white(0.96),
                 s,
             );
         }
@@ -1929,7 +2476,7 @@ pub fn draw_embedded_filter_axis(
     // Insertion beam during drag
     if let Some(ins_idx) = state.drop_insert_idx {
         let gx = if slices.is_empty() {
-            st.x + st.width * 0.5
+            (eye_x + scr_rect.x) * 0.5
         } else if ins_idx == 0 {
             slices[0].x - 5.0
         } else if ins_idx >= slices.len() {
@@ -1940,7 +2487,7 @@ pub fn draw_embedded_filter_axis(
         draw_line(
             t,
             (gx, st.y + 32.0),
-            (gx, st.bottom() - 20.0),
+            (gx, rail_y + 2.0),
             c_rgba([0x80, 0xE5, 0xFF], 1.0),
             3.0,
             s,
@@ -2243,13 +2790,13 @@ pub fn draw_embedded_filter_axis(
         );
     }
 
-    // --- 3. FILTER LIBRARY DOCK ---
+    // --- 3. FILTER LIBRARY DOCK (live scenic preview cards + calibration toggle) ---
     let ty = tabs_y(bounds);
     draw_text(
         t,
         text,
         "滤镜库",
-        DipRect::new(bounds.x + 2.0, ty, 64.0, DOCK_TABS_H),
+        DipRect::new(bounds.x + 2.0, ty, 54.0, DOCK_TABS_H),
         12.5,
         WEIGHT_SEMI_BOLD,
         HAlign::Left,
@@ -2262,6 +2809,17 @@ pub fn draw_embedded_filter_axis(
         let hov = state.hover == Hit::CategoryTab(i);
         btn(r, cat.label(), active, hov, false);
     }
+    btn(
+        calibration_toggle_rect(bounds),
+        if state.show_preview_calibration {
+            "标尺: 开"
+        } else {
+            "标尺: 关"
+        },
+        state.show_preview_calibration,
+        state.hover == Hit::TogglePreviewCalibration,
+        false,
+    );
     let dk = dock_rect(bounds);
     fill_round(
         t,
@@ -2276,60 +2834,84 @@ pub fn draw_embedded_filter_axis(
         let r = dock_card_rect(bounds, i, kinds.len());
         let hov = state.hover == Hit::DockCard(i);
         let acc = kind.accent_rgb();
+        let preview = super::filter_axis_preview::render_filter_preview_bgra(
+            *kind,
+            state.show_preview_calibration,
+        );
+        super::filter_axis_preview::draw_bgra_bitmap(
+            t,
+            r,
+            super::filter_axis_preview::PREVIEW_W,
+            super::filter_axis_preview::PREVIEW_H,
+            &preview,
+            6.0,
+            s,
+        );
+        // Bottom translucent scrim so label & badge read crisply over any landscape area
+        let scrim_h = if kinds.len() > 4 { 24.0 } else { 28.0 };
+        let scrim = DipRect::new(r.x, r.bottom() - scrim_h, r.width, scrim_h);
+        fill_round(t, scrim, 5.0, c_rgba([0x0A, 0x0D, 0x12], 0.72), None, s);
+        // Bottom-left filter name
+        draw_text(
+            t,
+            text,
+            kind.label(),
+            DipRect::new(r.x + 8.0, scrim.y, r.width - 38.0, scrim.height),
+            if kinds.len() > 4 { 11.0 } else { 11.8 },
+            WEIGHT_SEMI_BOLD,
+            HAlign::Left,
+            c_white(0.96),
+            s,
+        );
+        // Bottom-right circular filter glyph badge
+        let badge_r = if kinds.len() > 4 { 10.0 } else { 11.5 };
+        let badge_cx = r.right() - badge_r - 6.0;
+        let badge_cy = scrim.y + scrim.height * 0.5;
+        draw_circle(
+            t,
+            badge_cx,
+            badge_cy,
+            badge_r,
+            c_rgba([0x14, 0x18, 0x20], 0.86),
+            s,
+        );
+        stroke_circle(
+            t,
+            badge_cx,
+            badge_cy,
+            badge_r,
+            c_rgba(acc, if hov { 1.0 } else { 0.80 }),
+            1.2,
+            s,
+        );
+        let mut prev_xf = windows::Foundation::Numerics::Matrix3x2::identity();
+        unsafe { t.GetTransform(&mut prev_xf) };
+        let g_scale = if kinds.len() > 4 { 0.50 } else { 0.56 };
+        let gx = badge_cx * s;
+        let gy = badge_cy * s;
+        let xf = windows::Foundation::Numerics::Matrix3x2::translation(-gx, -gy)
+            * windows::Foundation::Numerics::Matrix3x2::scale(g_scale, g_scale)
+            * windows::Foundation::Numerics::Matrix3x2::translation(gx, gy);
+        unsafe { t.SetTransform(&(xf * prev_xf)) };
+        draw_kind_glyph(t, *kind, badge_cx, badge_cy, s);
+        unsafe { t.SetTransform(&prev_xf) };
+
+        // Card border (highlights on hover)
         fill_round(
             t,
             r,
             6.0,
-            if hov { c_white(0.12) } else { c_white(0.05) },
+            c_rgba([0, 0, 0], 0.0),
             Some((
                 if hov {
-                    c_rgba(acc, 0.90)
+                    c_rgba(acc, 0.96)
                 } else {
-                    c_white(0.12)
+                    c_white(0.22)
                 },
-                1.1,
+                if hov { 1.8 } else { 1.0 },
             )),
             s,
         );
-        let compact = kinds.len() > 4;
-        if compact {
-            draw_kind_glyph(t, *kind, r.x + 22.0, r.y + r.height * 0.5, s);
-            draw_text(
-                t,
-                text,
-                kind.label(),
-                DipRect::new(r.x + 40.0, r.y, r.width - 46.0, r.height),
-                11.5,
-                WEIGHT_SEMI_BOLD,
-                HAlign::Left,
-                c_white(0.94),
-                s,
-            );
-        } else {
-            draw_kind_glyph(t, *kind, r.x + r.width * 0.5, r.y + 34.0, s);
-            draw_text(
-                t,
-                text,
-                kind.label(),
-                DipRect::new(r.x + 6.0, r.y + 58.0, r.width - 12.0, 22.0),
-                12.0,
-                WEIGHT_SEMI_BOLD,
-                HAlign::Center,
-                c_white(0.95),
-                s,
-            );
-            draw_text(
-                t,
-                text,
-                "拖入或点击添加",
-                DipRect::new(r.x + 6.0, r.y + 82.0, r.width - 12.0, 18.0),
-                10.0,
-                WEIGHT_NORMAL,
-                HAlign::Center,
-                c_white(0.50),
-                s,
-            );
-        }
     }
 
     // Floating ghost card during drag from dock
@@ -2367,10 +2949,13 @@ pub fn draw_embedded_filter_axis(
 /// Renders a standalone preview PNG for visual inspection and CLI verification.
 pub fn render_standalone_png(path: &std::path::Path) -> Result<(), String> {
     let mut settings = Settings::default();
+    let mut lens = GlassFilterLayer::default_for(GlassFilterKind::MacroLens);
+    lens.param1 = 0.65;
     let mut mosaic = GlassFilterLayer::default_for(GlassFilterKind::OpticalMosaic);
     mosaic.intensity = 0.72;
     let mut curve = GlassFilterLayer::default_for(GlassFilterKind::ToneCurve);
     curve.curve_master = [0.0, 0.17, 0.54, 0.85, 1.0];
+    settings.glass_filters.layers.push(lens);
     settings.glass_filters.layers.push(mosaic);
     settings.glass_filters.layers.push(curve);
     settings

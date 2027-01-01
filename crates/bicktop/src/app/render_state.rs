@@ -355,6 +355,8 @@ impl App {
             && self.pressed.is_none()
             && self.pressed_folder_child.is_none()
             && self.active_folder_child_drag.is_none()
+            && self.pressed_start_tree_drag.is_none()
+            && self.active_start_tree_drag.is_none()
             && self.active_tile_drag.is_none()
             && self.active_group_drag.is_none()
             && self.tile_drag_settle.is_none()

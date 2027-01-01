@@ -352,6 +352,7 @@ pub(crate) struct RenderModel<'a> {
     import_mode: bool,
     expanded_tile_folder: Option<&'a str>,
     folder_child_drag: Option<&'a crate::app::ActiveFolderChildDrag>,
+    start_tree_drag: Option<&'a crate::app::ActiveStartTreeDrag>,
     tile_folder_expand_progress: f32,
     search_results: Cow<'a, SearchResults>,
     search_selection: Option<usize>,

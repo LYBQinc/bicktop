@@ -2,6 +2,7 @@ mod cli;
 mod color_picker;
 mod draw;
 mod filter_axis;
+mod filter_axis_preview;
 mod layout;
 mod native;
 mod search;

@@ -233,7 +233,7 @@ impl App {
             }
             if self.settings.hover_reveal_intensity > 0.001 && !self.tile_board.tiles.is_empty() {
                 let grid = self.geometry().grid;
-                let reveal_pad = 150.0 * grid.scale;
+                let reveal_pad = 85.0 * grid.scale;
                 let fx = x as f32;
                 let fy = y as f32;
                 if fx >= grid.grid_left - reveal_pad

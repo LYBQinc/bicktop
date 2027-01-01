@@ -169,6 +169,7 @@ impl<'a> Painter<'a> {
                             hovered,
                             if hovered { 1.0 } else { 0.0 },
                             pressed,
+                            0.0,
                             model.settings.hover_reveal_intensity,
                             model.pointer_x,
                             model.pointer_y,

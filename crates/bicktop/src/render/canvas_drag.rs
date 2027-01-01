@@ -142,7 +142,8 @@ impl<'a> Painter<'a> {
         let dx = pointer.x - nearest_x;
         let dy = pointer.y - nearest_y;
         let dist_sq = dx * dx + dy * dy;
-        let reveal_border_radius = (self.px(130.0) / transform_scale).max(1.0);
+        let border_radius_dip = if visual.hovered { 88.0 } else { 76.0 };
+        let reveal_border_radius = (self.px(border_radius_dip) / transform_scale).max(1.0);
 
         let inset = (outline_width * 0.5).max(self.px(0.75));
         let highlight = rect(
@@ -161,7 +162,7 @@ impl<'a> Painter<'a> {
         // 1. Hovered tile interior spotlight + subtle full-perimeter frame.
         if visual.hovered && visual.hover_progress > 0.001 {
             let progress = visual.hover_progress.clamp(0.0, 1.0) * intensity;
-            let spotlight_radius = (self.px(135.0) / transform_scale).max(1.0);
+            let spotlight_radius = (self.px(105.0) / transform_scale).max(1.0);
             unsafe {
                 self.hover_spotlight.SetCenter(local_center);
                 self.hover_spotlight
@@ -169,7 +170,7 @@ impl<'a> Painter<'a> {
                 self.hover_spotlight.SetRadiusX(spotlight_radius);
                 self.hover_spotlight.SetRadiusY(spotlight_radius);
                 self.hover_spotlight
-                    .SetOpacity((progress * 0.24 * layer_alpha).clamp(0.0, 1.0));
+                    .SetOpacity((progress * 0.20 * layer_alpha).clamp(0.0, 1.0));
             }
             let rounded = D2D1_ROUNDED_RECT {
                 rect: visual.bounds,
@@ -200,7 +201,7 @@ impl<'a> Painter<'a> {
                 highlight,
                 (corner_radius - inset).max(0.0),
                 fade(TEXT_PRIMARY, 0.0),
-                fade(TEXT_PRIMARY, 0.30 * progress),
+                fade(TEXT_PRIMARY, 0.38 * progress),
                 self.px(1.5).max(1.25),
             );
             unsafe {
@@ -211,14 +212,14 @@ impl<'a> Painter<'a> {
         // 2. True Win10 Fluent Reveal radial border (hovered AND nearby tiles).
         if dist_sq < reveal_border_radius * reveal_border_radius {
             let border_opacity = if visual.hovered {
-                0.92 * visual.hover_progress.clamp(0.0, 1.0) * intensity * layer_alpha
+                0.85 * visual.hover_progress.clamp(0.0, 1.0) * intensity * layer_alpha
             } else {
-                0.82 * intensity * layer_alpha
+                0.65 * intensity * layer_alpha
             };
             let border_w = if visual.hovered {
-                self.px(1.75).max(1.5)
+                self.px(1.5).max(1.25)
             } else {
-                self.px(1.25).max(1.0)
+                self.px(1.15).max(1.0)
             };
             unsafe {
                 self.hover_spotlight.SetCenter(local_center);
@@ -250,6 +251,7 @@ impl<'a> Painter<'a> {
         hovered: bool,
         hover_progress: f32,
         pressed: bool,
+        base_hover_alpha: f32,
         intensity: f32,
         pointer_x: i32,
         pointer_y: i32,
@@ -264,7 +266,8 @@ impl<'a> Painter<'a> {
         let dx = pointer.x - nearest_x;
         let dy = pointer.y - nearest_y;
         let dist_sq = dx * dx + dy * dy;
-        let reveal_border_radius = self.px(120.0).max(1.0);
+        let is_active = hovered || pressed;
+        let reveal_border_radius = self.px(if is_active { 74.0 } else { 52.0 }).max(1.0);
         let progress = if pressed {
             hover_progress.clamp(0.0, 1.0).max(1.0)
         } else {
@@ -284,31 +287,31 @@ impl<'a> Painter<'a> {
             radiusY: (corner_radius - inset).max(0.0),
         };
 
-        // 1. Interior radial spotlight + subtle full-perimeter frame.
-        if (hovered || pressed) && progress > 0.001 {
+        // 1. Interior radial spotlight (purely radial border below — no full static frame).
+        if is_active && progress > 0.001 {
             let eff = progress * intensity;
-            let press_boost = if pressed { 0.14 } else { 0.0 };
-            if pressed {
+            let press_fill = if pressed { 0.10 } else { 0.0 };
+            let wash_alpha = (base_hover_alpha * progress + press_fill) * intensity * layer_alpha;
+            if wash_alpha > 0.001 {
                 self.round_rect(
                     bounds,
                     corner_radius.max(0.0),
-                    fade(
-                        TEXT_PRIMARY,
-                        (0.14 * intensity * layer_alpha).clamp(0.0, 1.0),
-                    ),
+                    fade(TEXT_PRIMARY, wash_alpha.clamp(0.0, 1.0)),
                     fade(TEXT_PRIMARY, 0.0),
                     0.0,
                 );
             }
-            let spotlight_radius = self.px(135.0).max(1.0);
+            let press_boost = if pressed { 0.14 } else { 0.0 };
+            let spotlight_rx = self.px(140.0).max(1.0);
+            let spotlight_ry = self.px(80.0).max(1.0);
             unsafe {
                 self.hover_spotlight.SetCenter(pointer);
                 self.hover_spotlight
                     .SetGradientOriginOffset(Vector2::new(0.0, 0.0));
-                self.hover_spotlight.SetRadiusX(spotlight_radius);
-                self.hover_spotlight.SetRadiusY(spotlight_radius);
+                self.hover_spotlight.SetRadiusX(spotlight_rx);
+                self.hover_spotlight.SetRadiusY(spotlight_ry);
                 self.hover_spotlight
-                    .SetOpacity(((0.22 + press_boost) * eff * layer_alpha).clamp(0.0, 1.0));
+                    .SetOpacity(((0.24 + press_boost) * eff * layer_alpha).clamp(0.0, 1.0));
             }
             let rounded = D2D1_ROUNDED_RECT {
                 rect: bounds,
@@ -334,26 +337,19 @@ impl<'a> Painter<'a> {
                     self.target.PopLayer();
                 }
             }
-            self.round_rect(
-                highlight,
-                (corner_radius - inset).max(0.0),
-                fade(TEXT_PRIMARY, 0.0),
-                fade(TEXT_PRIMARY, 0.26 * eff),
-                self.px(1.25).max(1.0),
-            );
         }
 
-        // 2. Radial border illumination for hovered AND nearby items.
+        // 2. Purely radial border illumination (far side fades seamlessly to zero).
         if dist_sq < reveal_border_radius * reveal_border_radius {
-            let border_opacity = if hovered || pressed {
-                0.90 * progress * intensity * layer_alpha
+            let border_opacity = if is_active {
+                0.82 * progress * intensity * layer_alpha
             } else {
-                0.78 * intensity * layer_alpha
+                0.42 * intensity * layer_alpha
             };
-            let border_w = if hovered || pressed {
-                self.px(1.5).max(1.25)
+            let border_w = if is_active {
+                self.px(1.2).max(1.0)
             } else {
-                self.px(1.1).max(1.0)
+                self.px(1.0).max(1.0)
             };
             unsafe {
                 self.hover_spotlight.SetCenter(pointer);

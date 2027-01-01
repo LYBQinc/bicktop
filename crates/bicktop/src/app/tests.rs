@@ -238,6 +238,8 @@ fn test_app_with_paths(board: TileBoard, settings_path: PathBuf, tiles_path: Pat
         ime_composition: String::new(),
         import_mode: false,
         expanded_tile_folder: None,
+        pressed_folder_child: None,
+        active_folder_child_drag: None,
         tile_folder_expand_elapsed_ms: 0,
         tile_folder_expand_duration_ms: 0,
         pending_high_surrogate: None,
@@ -776,6 +778,218 @@ fn pointer_move_tracks_same_tile_and_nearby_gap_for_fluent_reveal() {
     );
     assert!(app.clear_pointer_hover());
     assert!(app.pointer_x < -1000 && app.pointer_y < -1000);
+}
+
+#[test]
+fn stale_clock_does_not_bypass_tile_drag_hold_delay() {
+    let mut board = TileBoard::default();
+    board.tiles.push(Tile::new(
+        TileSourceKind::Application,
+        r"C:\test\app.exe".to_owned(),
+        TileSize::Medium,
+        "desktop",
+    ));
+    let mut app = test_app_with_board(board);
+    app.run_mode = RunMode::Start;
+    app.width = 960;
+    app.height = 640;
+    app.scale = 1.0;
+    app.refresh_metrics();
+    let grid = app.geometry().grid;
+    let placement = app.active_grouped_layout().placements[0];
+    let tx = (grid.grid_left + (placement.rect.x + 20.0) * grid.scale).round() as i32;
+    let ty = (grid.grid_top + (placement.rect.y + 20.0) * grid.scale).round() as i32;
+
+    // Simulate sitting idle for 5 seconds before clicking.
+    app.last_raw_clock_update = Some(Instant::now() - std::time::Duration::from_secs(5));
+    assert!(app.on_lbutton_down(tx, ty, false, false));
+    assert!(app.pressed.is_some());
+
+    // First timer tick immediately after click must not jump elapsed_ms past hold window.
+    let _ = app.advance_animation_at(Instant::now());
+    let _ = app.on_pointer_move(tx + 30, ty + 10);
+    assert!(
+        app.active_tile_drag.is_none(),
+        "stale animation clock must not hijack a fresh click into a drag"
+    );
+    assert!(app.pressed.is_some());
+}
+
+#[test]
+fn quick_slide_within_hold_window_still_opens_tile_in_start_mode() {
+    let mut board = TileBoard::default();
+    board.tiles.push(Tile::new(
+        TileSourceKind::Application,
+        r"C:\test\a.exe".to_owned(),
+        TileSize::Medium,
+        "desktop",
+    ));
+    board.tiles.push(Tile::new(
+        TileSourceKind::Application,
+        r"C:\test\b.exe".to_owned(),
+        TileSize::Medium,
+        "desktop",
+    ));
+    let folder_id = board.merge_tiles_into_folder(1, 0).expect("create folder");
+
+    let mut app = test_app_with_board(board);
+    app.run_mode = RunMode::Start;
+    app.width = 960;
+    app.height = 640;
+    app.scale = 1.0;
+    app.refresh_metrics();
+    let grid = app.geometry().grid;
+    let placement = app.active_grouped_layout().placements[0];
+    let tx = (grid.grid_left + (placement.rect.x + 20.0) * grid.scale).round() as i32;
+    let ty = (grid.grid_top + (placement.rect.y + 20.0) * grid.scale).round() as i32;
+
+    assert!(app.on_lbutton_down(tx, ty, false, false));
+    // Slide far off the tile within the hold window (< 200ms).
+    let _ = app.on_pointer_move(tx + 180, ty + 60);
+    assert!(app.active_tile_drag.is_none());
+    assert!(app.on_lbutton_up(tx + 180, ty + 60));
+    assert_eq!(
+        app.expanded_tile_folder.as_deref(),
+        Some(folder_id.as_str())
+    );
+}
+
+fn make_expanded_three_child_folder_app() -> (App, String, Vec<String>) {
+    let mut board = TileBoard::default();
+    for name in ["a", "b", "c"] {
+        board.tiles.push(Tile::new(
+            TileSourceKind::Application,
+            format!(r"C:\test\{name}.exe"),
+            TileSize::Medium,
+            "desktop",
+        ));
+    }
+    let folder_id = board.merge_tiles_into_folder(1, 0).expect("merge ab");
+    let _ = board.merge_tiles_into_folder(1, 0).expect("merge c");
+    let child_ids = board.tiles[0]
+        .folder_children
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+
+    let mut app = test_app_with_board(board);
+    app.run_mode = RunMode::Start;
+    app.width = 960;
+    app.height = 720;
+    app.scale = 1.0;
+    app.refresh_metrics();
+    assert!(app.toggle_tile_folder(&folder_id));
+    app.tile_folder_expand_elapsed_ms = app.tile_folder_expand_duration_ms;
+    (app, folder_id, child_ids)
+}
+
+#[test]
+fn folder_child_drag_reorders_children_inside_drawer() {
+    let (mut app, folder_id, child_ids) = make_expanded_three_child_folder_app();
+    let grid = app.geometry().grid;
+    let drawer = app
+        .active_grouped_layout()
+        .expanded_folder
+        .expect("expanded drawer");
+    let p0 = drawer.child_placements[0].rect;
+    let p2 = drawer.child_placements[2].rect;
+    let x0 = (grid.grid_left + (p0.x + p0.width * 0.5) * grid.scale).round() as i32;
+    let y0 =
+        (grid.grid_top + (p0.y + p0.height * 0.5 - app.scroll_dip) * grid.scale).round() as i32;
+    let x2 = (grid.grid_left + (p2.x + p2.width * 0.5) * grid.scale).round() as i32;
+    let y2 =
+        (grid.grid_top + (p2.y + p2.height * 0.5 - app.scroll_dip) * grid.scale).round() as i32;
+
+    assert!(app.on_lbutton_down(x0, y0, false, false));
+    assert!(app.pressed_folder_child.is_some());
+    let _ = app.advance_animation_timelines(TILE_DRAG_HOLD_MS + 20);
+    assert!(app.on_pointer_move(x2, y2));
+    assert!(app.active_folder_child_drag.is_some());
+    assert!(app.on_lbutton_up(x2, y2));
+    assert!(app.active_folder_child_drag.is_none());
+
+    let folder = app
+        .tile_board
+        .tiles
+        .iter()
+        .find(|t| t.id == folder_id)
+        .expect("folder present");
+    let after: Vec<String> = folder
+        .folder_children
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    assert_eq!(
+        after,
+        vec![
+            child_ids[1].clone(),
+            child_ids[2].clone(),
+            child_ids[0].clone()
+        ]
+    );
+}
+
+#[test]
+fn folder_child_drag_outside_drawer_extracts_to_board() {
+    let (mut app, folder_id, child_ids) = make_expanded_three_child_folder_app();
+    let grid = app.geometry().grid;
+    let drawer = app
+        .active_grouped_layout()
+        .expanded_folder
+        .expect("expanded drawer");
+    let p0 = drawer.child_placements[0].rect;
+    let x0 = (grid.grid_left + (p0.x + p0.width * 0.5) * grid.scale).round() as i32;
+    let y0 =
+        (grid.grid_top + (p0.y + p0.height * 0.5 - app.scroll_dip) * grid.scale).round() as i32;
+    let out_x = (grid.grid_left
+        + (drawer.drawer_rect.x + drawer.drawer_rect.width + 80.0) * grid.scale)
+        .round() as i32;
+    let out_y = (grid.grid_top + (drawer.drawer_rect.y + 40.0 - app.scroll_dip) * grid.scale)
+        .round() as i32;
+
+    assert!(app.on_lbutton_down(x0, y0, false, false));
+    let _ = app.advance_animation_timelines(TILE_DRAG_HOLD_MS + 20);
+    assert!(app.on_pointer_move(out_x, out_y));
+    assert!(app.active_folder_child_drag.is_some());
+    assert_eq!(
+        app.active_folder_child_drag
+            .as_ref()
+            .and_then(|d| d.drop_slot_index),
+        None
+    );
+    assert!(app.on_lbutton_up(out_x, out_y));
+
+    assert_eq!(app.tile_board.tiles.len(), 2);
+    assert!(app.tile_board.tiles.iter().any(|t| t.id == child_ids[0]));
+    let folder = app
+        .tile_board
+        .tiles
+        .iter()
+        .find(|t| t.id == folder_id)
+        .expect("folder still exists with 2 children");
+    assert_eq!(folder.folder_children.len(), 2);
+}
+
+#[test]
+fn folder_child_quick_slide_within_hold_window_does_not_drag() {
+    let (mut app, _folder_id, _child_ids) = make_expanded_three_child_folder_app();
+    let grid = app.geometry().grid;
+    let drawer = app
+        .active_grouped_layout()
+        .expanded_folder
+        .expect("expanded drawer");
+    let p0 = drawer.child_placements[0].rect;
+    let x0 = (grid.grid_left + (p0.x + p0.width * 0.5) * grid.scale).round() as i32;
+    let y0 =
+        (grid.grid_top + (p0.y + p0.height * 0.5 - app.scroll_dip) * grid.scale).round() as i32;
+
+    assert!(app.on_lbutton_down(x0, y0, false, false));
+    let _ = app.on_pointer_move(x0 + 40, y0 + 20);
+    assert!(app.active_folder_child_drag.is_none());
+    assert!(app.on_lbutton_up(x0 + 40, y0 + 20));
+    assert!(app.pressed_folder_child.is_none());
+    assert!(app.active_folder_child_drag.is_none());
+    assert_eq!(app.tile_board.tiles[0].folder_children.len(), 3);
 }
 
 mod part2;

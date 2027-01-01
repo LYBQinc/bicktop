@@ -85,7 +85,7 @@ impl App {
     /// while visual transitions cap long stalls to keep catch-up frames sane.
     pub fn advance_animation_at(&mut self, now: Instant) -> bool {
         let (raw_dt_secs, raw_delta_ms) = self.consume_raw_clock_secs(now);
-        let changed = self.advance_animation_timelines_f64(raw_dt_secs, raw_delta_ms);
+        let changed = self.advance_animation_timelines_inner(raw_dt_secs, raw_delta_ms, Some(now));
         changed | self.advance_context_menu_hover(now) | self.advance_status_toast(now)
     }
 
@@ -138,10 +138,11 @@ impl App {
         }
     }
 
-    pub(super) fn advance_animation_timelines_f64(
+    pub(super) fn advance_animation_timelines_inner(
         &mut self,
         raw_dt_secs: f64,
         raw_delta_ms: u32,
+        press_now: Option<Instant>,
     ) -> bool {
         let delta_ms = raw_delta_ms.min(250);
         let dt_secs = raw_dt_secs.clamp(0.0, 0.25);
@@ -316,10 +317,17 @@ impl App {
 
         let root_press = self.pressed.is_some();
         if let Some(press) = self.pressed.as_mut() {
-            press.elapsed_ms = press
-                .elapsed_ms
-                .saturating_add(delta_ms)
-                .min(bicktop_core::tile_ui::DRAG_LONG_PRESS_MS);
+            press.elapsed_ms = match press_now {
+                Some(now) => now
+                    .saturating_duration_since(press.pressed_at)
+                    .as_millis()
+                    .min(u128::from(bicktop_core::tile_ui::DRAG_LONG_PRESS_MS))
+                    as u32,
+                None => press
+                    .elapsed_ms
+                    .saturating_add(delta_ms)
+                    .min(bicktop_core::tile_ui::DRAG_LONG_PRESS_MS),
+            };
         }
         if root_press
             && self
@@ -327,6 +335,30 @@ impl App {
                 .as_ref()
                 .is_some_and(|press| press.elapsed_ms >= bicktop_core::tile_ui::DRAG_LONG_PRESS_MS)
             && self.begin_tile_drag_from_press()
+        {
+            changed = true;
+        }
+
+        let folder_child_press = self.pressed_folder_child.is_some();
+        if let Some(press) = self.pressed_folder_child.as_mut() {
+            press.elapsed_ms = match press_now {
+                Some(now) => now
+                    .saturating_duration_since(press.pressed_at)
+                    .as_millis()
+                    .min(u128::from(bicktop_core::tile_ui::DRAG_LONG_PRESS_MS))
+                    as u32,
+                None => press
+                    .elapsed_ms
+                    .saturating_add(delta_ms)
+                    .min(bicktop_core::tile_ui::DRAG_LONG_PRESS_MS),
+            };
+        }
+        if folder_child_press
+            && self
+                .pressed_folder_child
+                .as_ref()
+                .is_some_and(|press| press.elapsed_ms >= bicktop_core::tile_ui::DRAG_LONG_PRESS_MS)
+            && self.begin_folder_child_drag_from_press()
         {
             changed = true;
         }
@@ -777,6 +809,8 @@ impl App {
             || self.tile_folder_expand_elapsed_ms < self.tile_folder_expand_duration_ms
             || self.needs_icon_animation()
             || self.pressed.is_some()
+            || self.pressed_folder_child.is_some()
+            || self.active_folder_child_drag.is_some()
             || self.active_tile_drag.is_some()
             || self.active_group_drag.is_some()
             || self.tile_drag_settle.is_some()
@@ -902,6 +936,8 @@ impl App {
         self.dragging_canvas_scrollbar.is_some()
             || self.is_folder_scrollbar_dragging()
             || self.pressed.is_some()
+            || self.pressed_folder_child.is_some()
+            || self.active_folder_child_drag.is_some()
             || self.pressed_rail_item.is_some()
             || self.pressed_search_row.is_some()
             || self.pressed_power_row.is_some()

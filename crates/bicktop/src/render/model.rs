@@ -700,6 +700,7 @@ impl<'a> RenderModel<'a> {
             ime_composition: Cow::Borrowed(&app.ime_composition),
             import_mode: app.import_mode,
             expanded_tile_folder: app.expanded_tile_folder.as_deref(),
+            folder_child_drag: app.active_folder_child_drag.as_ref(),
             tile_folder_expand_progress: if app.tile_folder_expand_duration_ms == 0 {
                 1.0
             } else {

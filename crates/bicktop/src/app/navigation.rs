@@ -202,6 +202,8 @@ impl App {
         self.hovered = None;
         self.hovered_group_header = None;
         self.pressed = None;
+        self.pressed_folder_child = None;
+        self.active_folder_child_drag = None;
         self.rebound = None;
         self.hovered_list_tile = None;
         self.pressed_list_tile = None;

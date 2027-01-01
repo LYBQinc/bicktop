@@ -257,6 +257,8 @@ pub fn canvas_scrollbar_geometry(
     })
 }
 
+pub(super) const TILE_DRAG_HOLD_MS: u32 = 200;
+
 #[derive(Clone, Debug)]
 struct TilePressState {
     source_index: usize,
@@ -264,6 +266,49 @@ struct TilePressState {
     start_x: i32,
     start_y: i32,
     elapsed_ms: u32,
+    pressed_at: Instant,
+}
+
+impl TilePressState {
+    fn hold_elapsed_ms(&self) -> u32 {
+        let wall_ms = self
+            .pressed_at
+            .elapsed()
+            .as_millis()
+            .min(u128::from(u32::MAX)) as u32;
+        self.elapsed_ms.max(wall_ms)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct FolderChildPressState {
+    folder_id: String,
+    child_index: usize,
+    start_x: i32,
+    start_y: i32,
+    elapsed_ms: u32,
+    pressed_at: Instant,
+}
+
+impl FolderChildPressState {
+    fn hold_elapsed_ms(&self) -> u32 {
+        let wall_ms = self
+            .pressed_at
+            .elapsed()
+            .as_millis()
+            .min(u128::from(u32::MAX)) as u32;
+        self.elapsed_ms.max(wall_ms)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveFolderChildDrag {
+    pub folder_id: String,
+    pub source_child_index: usize,
+    pub pointer_content_dip: (f32, f32),
+    pub grab_offset_dip: (f32, f32),
+    pub size_dip: (f32, f32),
+    pub drop_slot_index: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -484,6 +529,8 @@ pub struct App {
     pub hovered: Option<usize>,
     pub hovered_group_header: Option<usize>,
     pressed: Option<TilePressState>,
+    pressed_folder_child: Option<FolderChildPressState>,
+    pub active_folder_child_drag: Option<ActiveFolderChildDrag>,
     pub active_tile_drag: Option<ActiveTileDrag>,
     pub active_tile_resize: Option<ActiveTileResize>,
     pub active_group_drag: Option<ActiveGroupDrag>,

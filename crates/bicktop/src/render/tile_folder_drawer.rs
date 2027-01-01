@@ -39,6 +39,9 @@ impl<'a> Painter<'a> {
         }
         let header = grid_rect_to_window(grid, drawer.header_rect, model.scroll);
         let collapse = grid_rect_to_window(grid, drawer.collapse_rect, model.scroll);
+        let active_drag = model
+            .folder_child_drag
+            .filter(|drag| drag.folder_id == drawer.folder_tile_id);
         let result = (|| -> Result<(), String> {
             self.text_left(
                 &drawer.title,
@@ -85,9 +88,48 @@ impl<'a> Painter<'a> {
                         continue;
                     };
                     let child_bounds = grid_rect_to_window(grid, placement.rect, model.scroll);
+                    let is_drag_source = active_drag
+                        .is_some_and(|drag| drag.source_child_index == placement.tile_index);
+                    let is_drop_slot = active_drag.is_some_and(|drag| {
+                        drag.drop_slot_index == Some(placement.tile_index)
+                            && drag.source_child_index != placement.tile_index
+                    });
+                    if is_drop_slot {
+                        self.round_rect(
+                            child_bounds,
+                            self.px(model.settings.tile_corner_radius_dip),
+                            fade(self.accent, 0.22),
+                            fade(self.accent, 0.90),
+                            self.px(1.8).max(1.5),
+                        );
+                    }
                     let visual =
                         self.canvas_tile_visual(model, child, usize::MAX, child_bounds, false);
-                    self.draw_canvas_tile(child, placement.tile_index, visual, 1.0)?;
+                    if is_drag_source {
+                        if let Ok(layer) = unsafe { self.target.CreateLayer(None) } {
+                            let params = D2D1_LAYER_PARAMETERS {
+                                contentBounds: child_bounds,
+                                geometricMask: ManuallyDrop::new(None),
+                                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                maskTransform: Matrix3x2::identity(),
+                                opacity: 0.25,
+                                opacityBrush: ManuallyDrop::new(None),
+                                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                            };
+                            // SAFETY: Paired with PopLayer below before leaving scope.
+                            unsafe { self.target.PushLayer(&params, &layer) };
+                            let _ = ManuallyDrop::into_inner(params.geometricMask);
+                            let _ = ManuallyDrop::into_inner(params.opacityBrush);
+                            let drawn =
+                                self.draw_canvas_tile(child, placement.tile_index, visual, 1.0);
+                            unsafe { self.target.PopLayer() };
+                            drawn?;
+                        } else {
+                            self.draw_canvas_tile(child, placement.tile_index, visual, 0.96)?;
+                        }
+                    } else {
+                        self.draw_canvas_tile(child, placement.tile_index, visual, 1.0)?;
+                    }
                 }
             }
             Ok(())
@@ -95,7 +137,79 @@ impl<'a> Painter<'a> {
         unsafe {
             self.target.PopAxisAlignedClip();
         }
-        result
+        result?;
+
+        // Draw floating dragged child outside the drawer clip so it tracks smoothly
+        // both inside the folder and when dragged out onto the main tile board.
+        if let Some(drag) = active_drag
+            && let Some(child) = folder.folder_children.get(drag.source_child_index)
+        {
+            let floating_grid = GridRect {
+                x: drag.pointer_content_dip.0 - drag.grab_offset_dip.0,
+                y: drag.pointer_content_dip.1 - drag.grab_offset_dip.1,
+                width: drag.size_dip.0,
+                height: drag.size_dip.1,
+            };
+            let floating_bounds = grid_rect_to_window(grid, floating_grid, model.scroll);
+            let tile_radius = self.px(model.settings.tile_corner_radius_dip);
+            let shadow = rect(
+                floating_bounds.left + self.px(2.0),
+                floating_bounds.top + self.px(6.0),
+                floating_bounds.right + self.px(2.0),
+                floating_bounds.bottom + self.px(6.0),
+            );
+            self.round_rect(
+                shadow,
+                tile_radius,
+                fade(color(0, 0, 0), 0.34),
+                fade(color(0, 0, 0), 0.0),
+                0.0,
+            );
+            let visual = self.canvas_tile_visual(model, child, usize::MAX, floating_bounds, false);
+            if let Ok(layer) = unsafe { self.target.CreateLayer(None) } {
+                let pad = self.px(8.0);
+                let layer_bounds = rect(
+                    floating_bounds.left - pad,
+                    floating_bounds.top - pad,
+                    floating_bounds.right + pad,
+                    floating_bounds.bottom + pad,
+                );
+                let params = D2D1_LAYER_PARAMETERS {
+                    contentBounds: layer_bounds,
+                    geometricMask: ManuallyDrop::new(None),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: 0.95,
+                    opacityBrush: ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                };
+                // SAFETY: Paired with PopLayer below.
+                unsafe { self.target.PushLayer(&params, &layer) };
+                let _ = ManuallyDrop::into_inner(params.geometricMask);
+                let _ = ManuallyDrop::into_inner(params.opacityBrush);
+                let drawn = self.draw_canvas_tile(child, drag.source_child_index, visual, 1.04);
+                unsafe { self.target.PopLayer() };
+                drawn?;
+            } else {
+                self.draw_canvas_tile(child, drag.source_child_index, visual, 1.04)?;
+            }
+            if drag.drop_slot_index.is_none() {
+                let outline = rect(
+                    floating_bounds.left - self.px(2.0),
+                    floating_bounds.top - self.px(2.0),
+                    floating_bounds.right + self.px(2.0),
+                    floating_bounds.bottom + self.px(2.0),
+                );
+                self.round_rect(
+                    outline,
+                    tile_radius,
+                    fade(color(0, 0, 0), 0.0),
+                    fade(self.accent, 0.92),
+                    self.px(1.8).max(1.5),
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Renders a subtle banner at the top of the canvas when Import Mode is active.

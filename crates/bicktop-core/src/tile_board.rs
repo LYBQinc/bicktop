@@ -701,39 +701,81 @@ impl TileBoard {
         Some(folder_id)
     }
 
-    /// Move a child tile out of a tile folder back to root tiles.
-    /// Automatically dissolves the folder when only 1 child remains.
-    pub fn extract_child_from_folder(&mut self, folder_id: &str, child_index: usize) -> bool {
+    /// Reorder a child tile within a tile folder.
+    pub fn reorder_folder_child(
+        &mut self,
+        folder_id: &str,
+        from_index: usize,
+        to_index: usize,
+    ) -> bool {
         let Some(folder_pos) = self.tiles.iter().position(|t| t.id == folder_id) else {
             return false;
         };
+        if self.tiles[folder_pos].kind != TileSourceKind::TileFolder {
+            return false;
+        }
+        let len = self.tiles[folder_pos].folder_children.len();
+        if from_index >= len || to_index >= len || from_index == to_index {
+            return false;
+        }
+        let child = self.tiles[folder_pos].folder_children.remove(from_index);
+        self.tiles[folder_pos]
+            .folder_children
+            .insert(to_index, child);
+        true
+    }
+
+    /// Move a child tile out of a tile folder back to root tiles, optionally
+    /// placing it in a target group and grid cell. Automatically dissolves the
+    /// folder when only 1 child remains.
+    pub fn extract_child_from_folder_at(
+        &mut self,
+        folder_id: &str,
+        child_index: usize,
+        target_group_id: Option<&str>,
+        grid_col: Option<u16>,
+        grid_row: Option<u16>,
+    ) -> Option<String> {
+        let folder_pos = self.tiles.iter().position(|t| t.id == folder_id)?;
         if self.tiles[folder_pos].kind != TileSourceKind::TileFolder
             || child_index >= self.tiles[folder_pos].folder_children.len()
         {
-            return false;
+            return None;
         }
-        let group = self.tiles[folder_pos].group.clone();
+        let folder_group = self.tiles[folder_pos].group.clone();
         let folder_pos_coords = (
             self.tiles[folder_pos].grid_col,
             self.tiles[folder_pos].grid_row,
         );
+        let target_group = target_group_id
+            .filter(|id| self.groups.iter().any(|g| g.id == *id))
+            .map(str::to_owned)
+            .unwrap_or_else(|| folder_group.clone());
         let mut child = self.tiles[folder_pos].folder_children.remove(child_index);
-        child.group = group.clone();
-        child.grid_col = None;
-        child.grid_row = None;
+        let child_id = child.id.clone();
+        child.group = target_group;
+        child.grid_col = grid_col;
+        child.grid_row = grid_row;
         let insert_at = (folder_pos + 1).min(self.tiles.len());
         self.tiles.insert(insert_at, child);
         let remaining = self.tiles[folder_pos].folder_children.len();
         if remaining == 1 {
             let mut last = self.tiles[folder_pos].folder_children.remove(0);
-            last.group = group;
+            last.group = folder_group;
             last.grid_col = folder_pos_coords.0;
             last.grid_row = folder_pos_coords.1;
             self.tiles[folder_pos] = last;
         } else if remaining == 0 {
             self.tiles.remove(folder_pos);
         }
-        true
+        Some(child_id)
+    }
+
+    /// Move a child tile out of a tile folder back to root tiles.
+    /// Automatically dissolves the folder when only 1 child remains.
+    pub fn extract_child_from_folder(&mut self, folder_id: &str, child_index: usize) -> bool {
+        self.extract_child_from_folder_at(folder_id, child_index, None, None, None)
+            .is_some()
     }
 
     /// Dissolve a tile folder back into its child tiles in place.
@@ -2748,6 +2790,95 @@ mod tests {
                 .tiles
                 .iter()
                 .all(|t| t.kind != TileSourceKind::TileFolder)
+        );
+    }
+
+    #[test]
+    fn tile_folder_reorder_and_positioned_extract_work() {
+        let mut board = TileBoard::default();
+        board.groups.push(TileGroup {
+            id: "extra".to_owned(),
+            title: "Extra".to_owned(),
+            collapsed: false,
+        });
+        board.tiles.push(tile(
+            TileSourceKind::Application,
+            r"C:\a.exe",
+            TileSize::Medium,
+        ));
+        board.tiles.push(tile(
+            TileSourceKind::Application,
+            r"C:\b.exe",
+            TileSize::Medium,
+        ));
+        board.tiles.push(tile(
+            TileSourceKind::Application,
+            r"C:\c.exe",
+            TileSize::Medium,
+        ));
+
+        let fid = board.merge_tiles_into_folder(1, 0).expect("merge ab");
+        let _ = board.merge_tiles_into_folder(1, 0).expect("merge c");
+        let ids_before: Vec<String> = board.tiles[0]
+            .folder_children
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+
+        // Reorder child 0 -> 2 => [1, 2, 0]
+        assert!(!board.reorder_folder_child(&fid, 0, 0));
+        assert!(!board.reorder_folder_child(&fid, 0, 99));
+        assert!(board.reorder_folder_child(&fid, 0, 2));
+        let ids_after: Vec<String> = board.tiles[0]
+            .folder_children
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        assert_eq!(
+            ids_after,
+            vec![
+                ids_before[1].clone(),
+                ids_before[2].clone(),
+                ids_before[0].clone()
+            ]
+        );
+
+        // Positioned extract of child 0 preserves folder (2 remain).
+        let extracted_id = board
+            .extract_child_from_folder_at(&fid, 0, Some("extra"), Some(2), Some(4))
+            .expect("extract positioned");
+        assert_eq!(extracted_id, ids_before[1]);
+        assert_eq!(board.tiles.len(), 2);
+        assert_eq!(board.tiles[0].kind, TileSourceKind::TileFolder);
+        assert_eq!(board.tiles[0].folder_children.len(), 2);
+        let extracted = board
+            .tiles
+            .iter()
+            .find(|t| t.id == extracted_id)
+            .expect("extracted tile present");
+        assert_eq!(extracted.group, "extra");
+        assert_eq!((extracted.grid_col, extracted.grid_row), (Some(2), Some(4)));
+
+        // Extracting one more child auto-unwraps the folder back into normal tiles.
+        let extracted2 = board
+            .extract_child_from_folder_at(&fid, 0, Some("missing-group"), Some(0), Some(1))
+            .expect("extract unwrap");
+        assert_eq!(board.tiles.len(), 3);
+        assert!(
+            board
+                .tiles
+                .iter()
+                .all(|t| t.kind != TileSourceKind::TileFolder)
+        );
+        let extracted2_tile = board
+            .tiles
+            .iter()
+            .find(|t| t.id == extracted2)
+            .expect("second extracted tile");
+        assert_eq!(extracted2_tile.group, board.tiles[0].group);
+        assert_eq!(
+            (extracted2_tile.grid_col, extracted2_tile.grid_row),
+            (Some(0), Some(1))
         );
     }
 }

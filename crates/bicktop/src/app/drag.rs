@@ -397,6 +397,9 @@ impl App {
         let mut changed = false;
         let had_capture = self.dragging_canvas_scrollbar.is_some()
             || self.dragging_folder_scrollbar.is_some()
+            || self.pressed.is_some()
+            || self.pressed_folder_child.is_some()
+            || self.active_folder_child_drag.is_some()
             || self.active_tile_drag.is_some()
             || self.active_tile_resize.is_some()
             || self.active_group_drag.is_some()
@@ -422,6 +425,13 @@ impl App {
         }
         if self.pressed.take().is_some() {
             self.rebound = None;
+            changed = true;
+        }
+        if self.pressed_folder_child.take().is_some() {
+            changed = true;
+        }
+        if self.active_folder_child_drag.take().is_some() {
+            self.clear_regular_status();
             changed = true;
         }
         if self.dragging_canvas_scrollbar.take().is_some() {

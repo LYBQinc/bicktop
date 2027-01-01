@@ -404,6 +404,7 @@ fn synthetic_render_model_with_options<'a>(
         ime_composition: Cow::Borrowed(""),
         import_mode: false,
         expanded_tile_folder: None,
+        folder_child_drag: None,
         tile_folder_expand_progress: 1.0,
         search_results: Cow::Owned(search_results),
         search_selection: None,

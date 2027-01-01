@@ -231,6 +231,8 @@ impl App {
             ime_composition: String::new(),
             import_mode: false,
             expanded_tile_folder: None,
+            pressed_folder_child: None,
+            active_folder_child_drag: None,
             tile_folder_expand_elapsed_ms: 0,
             tile_folder_expand_duration_ms: 0,
             pending_high_surrogate: None,

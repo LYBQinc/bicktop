@@ -311,7 +311,7 @@ impl App {
 
     #[cfg(test)]
     pub(super) fn advance_animation_timelines(&mut self, raw_delta_ms: u32) -> bool {
-        self.advance_animation_timelines_f64(f64::from(raw_delta_ms) / 1000.0, raw_delta_ms)
+        self.advance_animation_timelines_inner(f64::from(raw_delta_ms) / 1000.0, raw_delta_ms, None)
     }
 
     pub(super) fn consume_raw_clock_secs(&mut self, now: Instant) -> (f64, u32) {
@@ -353,6 +353,8 @@ impl App {
             && self.tile_folder_expand_elapsed_ms >= self.tile_folder_expand_duration_ms
             && !self.needs_icon_animation()
             && self.pressed.is_none()
+            && self.pressed_folder_child.is_none()
+            && self.active_folder_child_drag.is_none()
             && self.active_tile_drag.is_none()
             && self.active_group_drag.is_none()
             && self.tile_drag_settle.is_none()

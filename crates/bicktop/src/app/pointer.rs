@@ -74,6 +74,9 @@ impl App {
         if self.active_group_drag.is_some() {
             return self.update_active_group_drag_pointer(x, y);
         }
+        if self.active_folder_child_drag.is_some() {
+            return self.update_active_folder_child_drag_pointer(x, y);
+        }
         if self.active_tile_drag.is_some() {
             return self.update_active_tile_drag_pointer(x, y);
         }
@@ -87,13 +90,24 @@ impl App {
             }
             return changed;
         }
-        if let Some(press) = self.pressed.as_ref() {
-            const TILE_DRAG_HOLD_MS: u32 = 200;
+        if let Some(press) = self.pressed_folder_child.as_ref() {
             let threshold =
                 bicktop_core::tile_ui::DRAG_START_DISTANCE_DIP * self.geometry().scale.max(0.1);
             let delta_x = (x - press.start_x) as f32;
             let delta_y = (y - press.start_y) as f32;
-            if press.elapsed_ms >= TILE_DRAG_HOLD_MS
+            if press.hold_elapsed_ms() >= TILE_DRAG_HOLD_MS
+                && delta_x * delta_x + delta_y * delta_y > threshold * threshold
+                && self.begin_folder_child_drag_from_press()
+            {
+                return true;
+            }
+        }
+        if let Some(press) = self.pressed.as_ref() {
+            let threshold =
+                bicktop_core::tile_ui::DRAG_START_DISTANCE_DIP * self.geometry().scale.max(0.1);
+            let delta_x = (x - press.start_x) as f32;
+            let delta_y = (y - press.start_y) as f32;
+            if press.hold_elapsed_ms() >= TILE_DRAG_HOLD_MS
                 && delta_x * delta_x + delta_y * delta_y > threshold * threshold
                 && self.begin_tile_drag_from_press()
             {
@@ -229,11 +243,15 @@ impl App {
         self.pointer_x = x;
         self.pointer_y = y;
         self.keyboard_focus_visible = false;
-        if self.active_tile_drag.is_some() || self.active_group_drag.is_some() {
+        if self.active_tile_drag.is_some()
+            || self.active_group_drag.is_some()
+            || self.active_folder_child_drag.is_some()
+        {
             let _ = self.cancel_pointer_interaction();
             return true;
         }
         self.pressed = None;
+        self.pressed_folder_child = None;
         self.pressed_list_tile = None;
         self.rebound = None;
         self.tile_drag_settle = None;
@@ -355,8 +373,17 @@ impl App {
                 folder_id,
                 child_index,
             } => {
-                if self.run_mode == RunMode::Start {
-                    let _ = self.open_folder_child(&folder_id, child_index);
+                self.pressed_folder_child = Some(FolderChildPressState {
+                    folder_id,
+                    child_index,
+                    start_x: x,
+                    start_y: y,
+                    elapsed_ms: 0,
+                    pressed_at: Instant::now(),
+                });
+                if !self.hwnd.0.is_null() {
+                    // SAFETY: self.hwnd belongs to this UI thread until release/cancel.
+                    let _ = unsafe { SetCapture(self.hwnd) };
                 }
                 return true;
             }
@@ -406,7 +433,13 @@ impl App {
                     start_x: x,
                     start_y: y,
                     elapsed_ms: 0,
+                    pressed_at: Instant::now(),
                 });
+                if !self.hwnd.0.is_null() {
+                    // SAFETY: self.hwnd belongs to this UI thread and remains live
+                    // until on_lbutton_up / on_capture_changed releases capture.
+                    let _ = unsafe { SetCapture(self.hwnd) };
+                }
             }
             return true;
         }
@@ -486,9 +519,33 @@ impl App {
             let _ = self.update_active_group_drag_pointer(x, y);
             return self.finish_active_group_drag();
         }
+        if self.active_folder_child_drag.is_some() {
+            let _ = self.update_active_folder_child_drag_pointer(x, y);
+            return self.finish_active_folder_child_drag();
+        }
         if self.active_tile_drag.is_some() {
             let _ = self.update_active_tile_drag_pointer(x, y);
             return self.finish_active_tile_drag();
+        }
+        if let Some(press) = self.pressed_folder_child.take() {
+            if !self.hwnd.0.is_null() {
+                // SAFETY: Capture was acquired when folder-child press began.
+                let _ = unsafe { ReleaseCapture() };
+            }
+            if self.run_mode == RunMode::Start {
+                let within_hold = press.hold_elapsed_ms() < TILE_DRAG_HOLD_MS;
+                let still_on_child = matches!(
+                    self.hit_test_expanded_drawer(x, y),
+                    super::tile_folder::DrawerHit::Child {
+                        folder_id,
+                        child_index,
+                    } if folder_id == press.folder_id && child_index == press.child_index
+                );
+                if within_hold || still_on_child {
+                    let _ = self.open_folder_child(&press.folder_id, press.child_index);
+                }
+            }
+            return true;
         }
         if let Some(control) = self.pressed_list_control.take() {
             if control == ListToolbarControl::Order {
@@ -511,13 +568,21 @@ impl App {
         let Some(press) = self.pressed.take() else {
             return false;
         };
+        if !self.hwnd.0.is_null() {
+            // SAFETY: Capture was acquired when tile press began; release before
+            // opening the target or hiding the Start surface.
+            let _ = unsafe { ReleaseCapture() };
+        }
         let still_exists = self
             .tile_board
             .tiles
             .get(press.source_index)
             .is_some_and(|tile| tile.id == press.tile_id);
         if still_exists {
-            if self.run_mode == RunMode::Start && self.tile_at(x, y) == Some(press.source_index) {
+            let within_hold = press.hold_elapsed_ms() < TILE_DRAG_HOLD_MS;
+            if self.run_mode == RunMode::Start
+                && (within_hold || self.tile_at(x, y) == Some(press.source_index))
+            {
                 self.open_entry(press.source_index, false);
                 if self.start_hide_requested
                     && self.scaled_animation_duration(bicktop_core::tile_ui::PRESS_REBOUND_MS) > 0
@@ -546,7 +611,10 @@ impl App {
     }
 
     pub fn on_double_click(&mut self, x: i32, y: i32, ctrl: bool) {
-        if self.active_tile_drag.is_some() || self.active_group_drag.is_some() {
+        if self.active_tile_drag.is_some()
+            || self.active_group_drag.is_some()
+            || self.active_folder_child_drag.is_some()
+        {
             return;
         }
         if self.nav_panel.is_open() || self.nav_consumes_pointer(x, y) {
@@ -557,10 +625,12 @@ impl App {
             child_index,
         } = self.hit_test_expanded_drawer(x, y)
         {
+            self.pressed_folder_child = None;
             let _ = self.open_folder_child(&folder_id, child_index);
             return;
         }
         self.pressed = None;
+        self.pressed_folder_child = None;
         self.rebound = None;
         self.tile_drag_settle = None;
         if self.view_mode != ViewMode::Tiles {

@@ -1,9 +1,9 @@
 mod cli;
 mod color_picker;
 mod draw;
-mod filter_axis;
+pub(crate) mod filter_axis;
 mod filter_axis_preview;
-mod layout;
+pub(crate) mod layout;
 mod native;
 mod search;
 

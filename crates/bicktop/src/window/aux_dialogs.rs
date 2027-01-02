@@ -118,6 +118,7 @@ pub(super) fn try_handle(
 }
 
 pub(super) fn close_all() {
+    crate::ui::filter_axis_popup::close_all();
     crate::ui::import_dialog::close_all();
     crate::ui::onboarding::close_all();
     crate::ui::update_dialog::close_all();

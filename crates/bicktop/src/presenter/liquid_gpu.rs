@@ -305,7 +305,12 @@ impl LiveLiquidGlassRenderer {
                 material.compiled_filters.scratch_angle_rad,
             ],
             look_weights1: material.compiled_filters.look_weights_1,
-            look_weights2: material.compiled_filters.look_weights_2,
+            look_weights2: [
+                material.compiled_filters.look_weights_2[0],
+                material.compiled_filters.look_weights_2[1],
+                material.compiled_filters.screen_tolerance,
+                0.0,
+            ],
             vol_mosaic: [
                 material.compiled_filters.mosaic_strength,
                 material.compiled_filters.mosaic_cell_px,
@@ -321,8 +326,8 @@ impl LiveLiquidGlassRenderer {
             vol_lens: [
                 material.compiled_filters.lens_strength,
                 material.compiled_filters.lens_curvature,
-                material.compiled_filters.lens_radius_frac,
-                0.0,
+                material.compiled_filters.lens_center_x,
+                material.compiled_filters.lens_center_y,
             ],
             curve_master: [
                 material.compiled_filters.curve_master[1],

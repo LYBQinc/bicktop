@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::core::{Error, HRESULT, s, w};
 
-pub(super) const MAX_GPU_TILES: usize = 64;
+pub(crate) const MAX_GPU_TILES: usize = 64;
 
 pub(super) const LIQUID_GLASS_HLSL: &str = r#"
 Texture2D<float4> desktopTex : register(t0);
@@ -28,14 +28,14 @@ cbuffer GlassParams : register(b0) {
     float4 flowParams;    // x = active, y = frontU, z = crestU, w = crestSigma
     float4 flowWave;      // x = crestAmp, y = meanG, z = meniscusAmp, w = phase
     float4 maskParams;    // x = cornerMaskCode, y = dimming, z = vignette, w = curveActive
-    float4 basicColor1;   // rgb = screenBrightRgb, a = screenOpacity
+    float4 basicColor1;   // rgb = screenFilterRgb, a = screenFilterStrength
     float4 basicColor2;   // x = saturation, y = contrast, z = temperature, w = mistAmount
     float4 surfaceFx;     // x = mistSoftness, y = scratchAmount, z = scratchDensity, w = scratchAngleRad
     float4 lookWeights1;  // x = vintage, y = blueHour, z = roseViolet, w = warmGold
-    float4 lookWeights2;  // x = monoFilm, y = tealCinema, z = unused, w = unused
+    float4 lookWeights2;  // x = monoFilm, y = tealCinema, z = screenTolerance, w = unused
     float4 volMosaic;     // x = strength, y = cellPx, z = bevelRatio, w = refraction
     float4 volPebble;     // x = strength, y = scalePx, z = depth, w = smoothness
-    float4 volLens;       // x = strength, y = curvature, z = radiusFrac, w = unused
+    float4 volLens;       // x = strength, y = curvature, z = centerX (-1..1), w = centerY (-1..1)
     float4 curveMaster;   // xyzw = master[1..4]
     float4 curveMeta;     // x = master[0], y = r[0], z = g[0], w = b[0]
     float4 curveR;        // xyzw = r[1..4]
@@ -201,6 +201,15 @@ float evalCurve5(float x, float y0, float4 y14) {
     return saturate(outY);
 }
 
+float3 rgbToHsv(float3 c) {
+    float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    float4 p = lerp(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
+    float4 q = lerp(float4(p.xyw, c.r), float4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    float e = 1.0e-5;
+    return float3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
 float3 applyFilterColorPipeline(float3 col, float2 p, float2 pSize) {
     // 1. Dimming & vignette
     if (maskParams.y > 0.001 || maskParams.z > 0.001) {
@@ -208,10 +217,20 @@ float3 applyFilterColorPipeline(float3 col, float2 p, float2 pSize) {
         float vig = saturate(dot(nuv, nuv) * 0.55) * maskParams.z;
         col *= saturate(1.0 - maskParams.y * 0.72) * saturate(1.0 - vig * 0.65);
     }
-    // 2. Screen brighten
+    // 2. Selective color removal ("滤色"): turn the chosen hue range into grayscale.
     if (basicColor1.a > 0.001) {
-        float3 sc = saturate(basicColor1.rgb * basicColor1.a);
-        col = 1.0 - (1.0 - col) * (1.0 - sc);
+        float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
+        float3 targetHsv = rgbToHsv(saturate(basicColor1.rgb));
+        if (targetHsv.y < 0.08) {
+            col = lerp(col, float3(luma, luma, luma), saturate(basicColor1.a));
+        } else {
+            float3 pixHsv = rgbToHsv(saturate(col));
+            float dh = min(abs(pixHsv.x - targetHsv.x), 1.0 - abs(pixHsv.x - targetHsv.x));
+            float tol = clamp(lookWeights2.z, 0.05, 0.50);
+            float hueMatch = 1.0 - smoothstep(tol * 0.35, tol, dh);
+            float satGate = smoothstep(0.04, 0.16, pixHsv.y);
+            col = lerp(col, float3(luma, luma, luma), saturate(hueMatch * satGate * basicColor1.a));
+        }
     }
     // 3. Temperature, Saturation, Contrast
     if (abs(basicColor2.z) > 0.002) {
@@ -770,12 +789,12 @@ float4 ps_main(VSOut input) : SV_Target {
             float cgy = smoothRectSdf(cellLocal + float2(0.0, 0.75), cHalf, cHalf, cellPx * 0.08)
                       - smoothRectSdf(cellLocal - float2(0.0, 0.75), cHalf, cHalf, cellPx * 0.08);
             float2 cgrad = float2(cgx, cgy) / max(length(float2(cgx, cgy)), 1e-4);
-            volDeflectPx += -cgrad * copt.x * cellBevel * (1.2 + 0.65 * volMosaic.w) * volMosaic.x;
-            float seam = saturate(1.0 - cellInside / 1.8) * 0.25;
-            volGlint += (pow(saturate(1.0 - copt.y), 2.2) * 0.35 + seam) * volMosaic.x;
+            volDeflectPx += -cgrad * copt.x * cellBevel * (0.85 + 0.55 * volMosaic.w) * volMosaic.x;
+            float keyDir = max(dot(cgrad, float2(-0.7071, -0.7071)), 0.0);
+            volGlint += keyDir * pow(saturate(1.0 - copt.y), 2.6) * 0.085 * volMosaic.x;
         }
-        // Subtle facet offset so adjacent tiles clearly shift the backdrop like glass bricks.
-        float2 cellCenterShift = (cellLocal - cHalf) * 0.22 * volMosaic.w * volMosaic.x;
+        // Smooth pillow glass-brick refraction shifting each tile cleanly without white gridlines.
+        float2 cellCenterShift = (cellLocal - cHalf) * 0.58 * volMosaic.w * volMosaic.x;
         volDeflectPx -= cellCenterShift;
     }
     if (volPebble.x > 0.001) {
@@ -792,15 +811,16 @@ float4 ps_main(VSOut input) : SV_Target {
         volGlint += pebbleSpec * 0.35 * volPebble.x;
     }
     if (volLens.x > 0.001 && abs(volLens.y) > 0.005) {
-        float lRadPx = max(min(pHalf.x, pHalf.y) * max(volLens.z, 0.25), 16.0);
-        float2 lv = (p - pHalf) / lRadPx;
-        float lr = length(lv);
-        if (lr < 1.0) {
-            float dome = cos(lr * 1.5707963);
-            float bend = dome * dome * volLens.y * volLens.x;
-            volDeflectPx += -(p - pHalf) * (bend * 0.55);
-            volGlint += pow(saturate(lr), 3.0) * abs(volLens.y) * 0.16 * volLens.x;
-        }
+        float2 lensCenter = pHalf + float2(volLens.z, volLens.w) * pHalf;
+        float2 farCorner = max(lensCenter, pSize - lensCenter);
+        float maxR = max(length(farCorner), 16.0);
+        float2 lv = p - lensCenter;
+        float rNorm = saturate(length(lv) / maxR);
+        float profile = cos(rNorm * 1.5707963);
+        float radialCurve = 1.0 - rNorm * rNorm;
+        float bend = (0.55 * radialCurve + 0.45 * profile * profile) * volLens.y * volLens.x;
+        volDeflectPx += -lv * (bend * 0.46);
+        volGlint += pow(rNorm, 2.5) * abs(volLens.y) * 0.06 * volLens.x;
     }
 
     float2 offsetPx = -grad * activeDeflectPx + waveDeflectPx + volDeflectPx;
@@ -920,7 +940,7 @@ float4 ps_main(VSOut input) : SV_Target {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct GlassParamsCbuf {
+pub(crate) struct GlassParamsCbuf {
     pub panel_rect: [f32; 4],
     pub monitor_info: [f32; 4],
     pub optical1: [f32; 4],
@@ -951,7 +971,7 @@ pub(super) struct GlassParamsCbuf {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct TileRectsCbuf {
+pub(crate) struct TileRectsCbuf {
     pub bounds: [[f32; 4]; MAX_GPU_TILES],
     pub meta: [[f32; 4]; MAX_GPU_TILES],
 }
@@ -970,7 +990,7 @@ type D3DCompileFn = unsafe extern "system" fn(
     pp_error_msgs: *mut Option<ID3DBlob>,
 ) -> HRESULT;
 
-pub(super) fn compile_hlsl(entry: &[u8], profile: &[u8]) -> Result<ID3DBlob, String> {
+pub(crate) fn compile_hlsl(entry: &[u8], profile: &[u8]) -> Result<ID3DBlob, String> {
     let module = unsafe { LoadLibraryW(w!("d3dcompiler_47.dll")) }
         .map_err(|e| format!("无法加载 d3dcompiler_47.dll：{e}"))?;
     let proc = unsafe { GetProcAddress(module, s!("D3DCompile")) }
@@ -1007,7 +1027,7 @@ pub(super) fn compile_hlsl(entry: &[u8], profile: &[u8]) -> Result<ID3DBlob, Str
     code.ok_or_else(|| "HLSL 编译未返回字节码".to_owned())
 }
 
-pub(super) fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
+pub(crate) fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
     unsafe {
         std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
     }

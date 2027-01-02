@@ -11,7 +11,7 @@ use crate::settings::{
     parse_hex_color,
 };
 
-pub const MAX_GLASS_FILTER_LAYERS: usize = 24;
+pub const MAX_GLASS_FILTER_LAYERS: usize = 7;
 pub const DEFAULT_IDENTITY_CURVE: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
 /// Corner geometry mask for the Liquid Glass backplate window.
@@ -278,9 +278,27 @@ impl GlassFilterKind {
         }
     }
 
+    /// Returns `true` for structural or volumetric filters where only one
+    /// instance may sit on the optical bench at a time.
+    #[must_use]
+    pub const fn is_unique(self) -> bool {
+        matches!(
+            self,
+            Self::ShapeMask
+                | Self::EdgeBevel
+                | Self::GlareHighlight
+                | Self::ScreenBright
+                | Self::MicroScratch
+                | Self::OpticalMosaic
+                | Self::PebbleRipple
+                | Self::MacroLens
+                | Self::ToneCurve
+        )
+    }
+
     #[must_use]
     pub const fn is_singleton_preferred(self) -> bool {
-        matches!(self, Self::ShapeMask | Self::EdgeBevel | Self::ToneCurve)
+        self.is_unique()
     }
 }
 
@@ -356,8 +374,10 @@ impl GlassFilterLayer {
                 layer.param1 = 0.35; // vignette
             }
             GlassFilterKind::ScreenBright => {
-                layer.color = RgbColor::new(0xDC, 0xEE, 0xFF);
-                layer.intensity = 0.22;
+                // Selective color removal ("滤色"): desaturates the target hue to grayscale.
+                layer.color = RgbColor::new(0x2E, 0x90, 0xFF);
+                layer.intensity = 0.85;
+                layer.param1 = 0.22; // hue tolerance (0.08..=0.50)
             }
             GlassFilterKind::ColorBalance => {
                 layer.intensity = 1.0;
@@ -395,8 +415,9 @@ impl GlassFilterLayer {
             }
             GlassFilterKind::MacroLens => {
                 layer.intensity = 0.85;
-                layer.param1 = 0.65; // curvature (-1.5 concave .. +1.5 convex)
-                layer.param2 = 0.85; // radius fraction
+                layer.param1 = 0.75; // curvature (-1.5 concave .. +1.5 convex)
+                layer.param2 = 0.0; // optical center X (-1.0 .. +1.0)
+                layer.param3 = 0.0; // optical center Y (-1.0 .. +1.0)
             }
             GlassFilterKind::ToneCurve => {
                 layer.intensity = 1.0;
@@ -434,6 +455,9 @@ impl GlassFilterLayer {
             GlassFilterKind::Dimming => {
                 self.param1 = sanitize_range(self.param1, 0.35, (0.0, 1.0));
             }
+            GlassFilterKind::ScreenBright => {
+                self.param1 = sanitize_range(self.param1, 0.22, (0.08, 0.50));
+            }
             GlassFilterKind::ColorBalance => {
                 self.param1 = sanitize_range(self.param1, 1.0, (0.0, 2.0));
                 self.param2 = sanitize_range(self.param2, 1.0, (0.2, 2.5));
@@ -464,8 +488,9 @@ impl GlassFilterLayer {
                 self.param3 = sanitize_range(self.param3, 0.65, (0.0, 1.0));
             }
             GlassFilterKind::MacroLens => {
-                self.param1 = sanitize_range(self.param1, 0.65, (-1.5, 1.5));
-                self.param2 = sanitize_range(self.param2, 0.85, (0.25, 1.5));
+                self.param1 = sanitize_range(self.param1, 0.75, (-1.5, 1.5));
+                self.param2 = sanitize_range(self.param2, 0.0, (-1.0, 1.0));
+                self.param3 = sanitize_range(self.param3, 0.0, (-1.0, 1.0));
             }
             _ => {}
         }
@@ -493,6 +518,11 @@ impl GlassFilterStack {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.layers.is_empty()
+    }
+
+    #[must_use]
+    pub fn contains_kind(&self, kind: GlassFilterKind) -> bool {
+        self.layers.iter().any(|l| l.kind == kind)
     }
 
     /// Builds a baseline filter stack matching legacy flat Liquid Glass settings.
@@ -537,6 +567,16 @@ impl GlassFilterStack {
     }
 
     pub fn sanitize(&mut self) {
+        let mut seen_unique = Vec::new();
+        self.layers.retain(|layer| {
+            if layer.kind.is_unique() {
+                if seen_unique.contains(&layer.kind) {
+                    return false;
+                }
+                seen_unique.push(layer.kind);
+            }
+            true
+        });
         if self.layers.len() > MAX_GLASS_FILTER_LAYERS {
             self.layers.truncate(MAX_GLASS_FILTER_LAYERS);
         }
@@ -649,6 +689,7 @@ impl GlassFilterStack {
                         }
                     }
                     out.screen_opacity = total;
+                    out.screen_tolerance = layer.param1.clamp(0.08, 0.50);
                 }
                 GlassFilterKind::ColorBalance => {
                     let k = layer.intensity.clamp(0.0, 2.0);
@@ -690,7 +731,8 @@ impl GlassFilterStack {
                 GlassFilterKind::MacroLens => {
                     out.lens_strength = (out.lens_strength + layer.intensity).clamp(0.0, 1.0);
                     out.lens_curvature = layer.param1.clamp(-1.5, 1.5);
-                    out.lens_radius_frac = layer.param2.clamp(0.25, 1.5);
+                    out.lens_center_x = layer.param2.clamp(-1.0, 1.0);
+                    out.lens_center_y = layer.param3.clamp(-1.0, 1.0);
                 }
                 GlassFilterKind::ToneCurve => {
                     out.curve_active = layer.intensity.clamp(0.0, 1.0);
@@ -738,6 +780,7 @@ pub struct CompiledGlassFilters {
     pub vignette: f32,
     pub screen_rgb: [f32; 3],
     pub screen_opacity: f32,
+    pub screen_tolerance: f32,
     pub saturation: f32,
     pub contrast: f32,
     pub temperature: f32,
@@ -760,7 +803,8 @@ pub struct CompiledGlassFilters {
     pub pebble_smoothness: f32,
     pub lens_strength: f32,
     pub lens_curvature: f32,
-    pub lens_radius_frac: f32,
+    pub lens_center_x: f32,
+    pub lens_center_y: f32,
     pub curve_active: f32,
     pub curve_master: [f32; 5],
     pub curve_r: [f32; 5],
@@ -782,8 +826,9 @@ impl Default for CompiledGlassFilters {
             tint_opacity: 0.0,
             dimming: 0.0,
             vignette: 0.0,
-            screen_rgb: [1.0, 1.0, 1.0],
+            screen_rgb: [0x2E as f32 / 255.0, 0x90 as f32 / 255.0, 1.0],
             screen_opacity: 0.0,
+            screen_tolerance: 0.22,
             saturation: 1.0,
             contrast: 1.0,
             temperature: 0.0,
@@ -803,8 +848,9 @@ impl Default for CompiledGlassFilters {
             pebble_depth: 0.80,
             pebble_smoothness: 0.65,
             lens_strength: 0.0,
-            lens_curvature: 0.65,
-            lens_radius_frac: 0.85,
+            lens_curvature: 0.75,
+            lens_center_x: 0.0,
+            lens_center_y: 0.0,
             curve_active: 0.0,
             curve_master: DEFAULT_IDENTITY_CURVE,
             curve_r: DEFAULT_IDENTITY_CURVE,
@@ -929,5 +975,61 @@ mod tests {
             l.enabled = false;
         }
         assert!(stack.summary_label().contains("无启用滤镜"));
+    }
+
+    #[test]
+    fn sanitize_caps_layers_at_seven_and_deduplicates_unique_filters() {
+        let mut stack = GlassFilterStack {
+            layers: vec![
+                GlassFilterLayer::default_for(GlassFilterKind::ShapeMask),
+                GlassFilterLayer::default_for(GlassFilterKind::ShapeMask),
+                GlassFilterLayer::default_for(GlassFilterKind::EdgeBevel),
+                GlassFilterLayer::default_for(GlassFilterKind::LookVintage),
+                GlassFilterLayer::default_for(GlassFilterKind::LookVintage),
+                GlassFilterLayer::default_for(GlassFilterKind::LookBlueHour),
+                GlassFilterLayer::default_for(GlassFilterKind::LookRoseViolet),
+                GlassFilterLayer::default_for(GlassFilterKind::LookWarmGold),
+                GlassFilterLayer::default_for(GlassFilterKind::LookMonoFilm),
+                GlassFilterLayer::default_for(GlassFilterKind::LookTealCinema),
+            ],
+        };
+        stack.sanitize();
+        assert_eq!(stack.layers.len(), MAX_GLASS_FILTER_LAYERS);
+        assert_eq!(MAX_GLASS_FILTER_LAYERS, 7);
+        assert_eq!(
+            stack
+                .layers
+                .iter()
+                .filter(|l| l.kind == GlassFilterKind::ShapeMask)
+                .count(),
+            1
+        );
+        // Non-unique LookVintage may appear more than once.
+        assert_eq!(
+            stack
+                .layers
+                .iter()
+                .filter(|l| l.kind == GlassFilterKind::LookVintage)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn screen_bright_and_macro_lens_defaults_match_new_optics() {
+        let sb = GlassFilterLayer::default_for(GlassFilterKind::ScreenBright);
+        assert!((sb.param1 - 0.22).abs() < 1e-4);
+        assert!(sb.kind.is_unique());
+        let ml = GlassFilterLayer::default_for(GlassFilterKind::MacroLens);
+        assert!((ml.param2 - 0.0).abs() < 1e-4);
+        assert!((ml.param3 - 0.0).abs() < 1e-4);
+        assert!(ml.kind.is_unique());
+        let stack = GlassFilterStack {
+            layers: vec![sb, ml],
+        };
+        let compiled = stack.compile(1.0);
+        assert!((compiled.screen_tolerance - 0.22).abs() < 1e-4);
+        assert!((compiled.lens_center_x - 0.0).abs() < 1e-4);
+        assert!((compiled.lens_center_y - 0.0).abs() < 1e-4);
     }
 }

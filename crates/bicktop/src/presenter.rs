@@ -34,7 +34,7 @@ pub(crate) mod compositor_motion;
 mod d2d_gpu;
 mod liquid_gpu;
 pub(crate) mod liquid_lens;
-mod liquid_shader;
+pub(crate) mod liquid_shader;
 mod mag_capture;
 pub(crate) use liquid_lens::{BackdropMaterial, DragGlassLens, TileLensRect};
 mod windows_composition;

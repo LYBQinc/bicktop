@@ -158,12 +158,6 @@ pub(super) fn build_group_context_menu(collapsed: bool, _bottom_mode: bool) -> V
             false,
         ),
         batch_resize,
-        MenuEntry::action(
-            MenuCommand::CompactGroup,
-            "整理本组磁贴（紧凑排列）",
-            true,
-            false,
-        ),
         MenuEntry::Separator,
         MenuEntry::action(MenuCommand::UnpinGroup, "取消固定整组", true, false),
     ]
@@ -209,22 +203,15 @@ pub(super) fn build_start_tree_app_context_menu(
     ]
 }
 
-pub(super) fn build_canvas_context_menu(view_mode: ViewMode, import_mode: bool) -> Vec<MenuEntry> {
+pub(super) fn build_canvas_context_menu(_view_mode: ViewMode, import_mode: bool) -> Vec<MenuEntry> {
     let new_tile = MenuEntry::submenu(
         "新建磁贴",
         true,
         vec![
-            MenuEntry::action(MenuCommand::AddFileTile, "添加应用或文件...", true, false),
-            MenuEntry::action(MenuCommand::AddFolderTile, "添加文件夹...", true, false),
-            MenuEntry::Separator,
             MenuEntry::action(MenuCommand::CreateTileFolder, "新建磁贴文件夹", true, false),
+            MenuEntry::action(MenuCommand::OpenImportDialog, "导入...", true, false),
         ],
     );
-    let view_label = if view_mode == ViewMode::Tiles {
-        "切换至列表视图"
-    } else {
-        "切换至磁贴视图"
-    };
     vec![
         MenuEntry::action(
             MenuCommand::OpenBackdropSettings,
@@ -236,21 +223,11 @@ pub(super) fn build_canvas_context_menu(view_mode: ViewMode, import_mode: bool) 
         new_tile,
         MenuEntry::action(MenuCommand::CreateGroup, "新建分组", true, false),
         MenuEntry::action(
-            MenuCommand::CompactTiles,
-            "整理磁贴（紧凑排列）",
-            true,
-            false,
-        ),
-        MenuEntry::action(MenuCommand::OpenImportDialog, "导入...", true, false),
-        MenuEntry::action(
             MenuCommand::ToggleImportMode,
             "固定模式（防自动收起）",
             true,
             import_mode,
         ),
-        MenuEntry::Separator,
-        MenuEntry::action(MenuCommand::ToggleViewMode, view_label, true, false),
-        MenuEntry::action(MenuCommand::ResyncDesktop, "重新同步桌面", true, false),
         MenuEntry::Separator,
         MenuEntry::action(MenuCommand::Exit, "退出 Bicktop", true, false),
     ]

@@ -21,7 +21,7 @@ use bicktop_core::{
     build_list_view, default_action_for_kind, flatten_start_app_tree, hit_test_placements,
     hover_reveal_progress, live_tile_next_wake_ms, live_tile_visual, merge_desktop_tiles,
     move_search_selection, nav_control_progress, nav_pressed_scale, resize_tiles,
-    resolve_group_drag_target, scrollbar_opacity, search_tiles,
+    scrollbar_opacity, search_tiles,
     size_transition::SizeTransitionState, smooth_scroll_is_active, submenu_safe_triangle,
     tile_press_enter_scale, unpin_tile, visible_tile_indices,
 };

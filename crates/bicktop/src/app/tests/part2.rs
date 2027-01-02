@@ -201,7 +201,29 @@ fn context_menu_models_gate_commands_and_show_checked_values() {
     )));
     assert!(canvas.iter().any(|entry| matches!(
         entry,
-        MenuEntry::Submenu { label, .. } if label == "新建磁贴"
+        MenuEntry::Submenu { label, children, .. }
+            if label == "新建磁贴"
+                && children.len() == 2
+                && matches!(children[0], MenuEntry::Action { command: MenuCommand::CreateTileFolder, .. })
+                && matches!(children[1], MenuEntry::Action { command: MenuCommand::OpenImportDialog, .. })
+    )));
+    assert!(!canvas.iter().any(|entry| matches!(
+        entry,
+        MenuEntry::Action {
+            command: MenuCommand::CompactTiles
+                | MenuCommand::ToggleViewMode
+                | MenuCommand::ResyncDesktop
+                | MenuCommand::OpenImportDialog,
+            ..
+        }
+    )));
+    let group_menu = build_group_context_menu(false, false);
+    assert!(!group_menu.iter().any(|entry| matches!(
+        entry,
+        MenuEntry::Action {
+            command: MenuCommand::CompactGroup,
+            ..
+        }
     )));
     assert!(canvas.iter().any(|entry| matches!(
         entry,

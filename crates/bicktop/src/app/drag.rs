@@ -196,17 +196,24 @@ impl App {
         let scale = grid.scale.max(0.1);
         let x_dip = (self.pointer_x as f32 - grid.grid_left) / scale;
         let y_dip = (self.pointer_y as f32 - grid.grid_top) / scale;
-        let layout = grid.grouped_layout(&self.tile_board);
-        resolve_group_drag_target(
-            &layout,
+        bicktop_core::resolve_group_drag_target_for_board(
+            &self.tile_board,
+            grid.columns,
+            grid.canvas_width_dip,
+            grid.tile_gap_dip,
+            grid.group_gap_dip,
             &drag.source_group_id,
             x_dip,
             y_dip,
             self.scroll_dip,
+            drag.target.as_ref(),
         )
     }
 
     pub(super) fn begin_group_drag(&mut self, group_index: usize) -> bool {
+        if self.expanded_tile_folder.is_some() {
+            let _ = self.collapse_tile_folder();
+        }
         let geometry = self.geometry();
         let grid = geometry.grid;
         let layout = grid.grouped_layout(&self.tile_board);
@@ -220,8 +227,18 @@ impl App {
         );
         let x_dip = pointer_viewport_dip.0;
         let y_dip = pointer_viewport_dip.1;
-        let target =
-            resolve_group_drag_target(&layout, &group.group_id, x_dip, y_dip, self.scroll_dip);
+        let target = bicktop_core::resolve_group_drag_target_for_board(
+            &self.tile_board,
+            grid.columns,
+            grid.canvas_width_dip,
+            grid.tile_gap_dip,
+            grid.group_gap_dip,
+            &group.group_id,
+            x_dip,
+            y_dip,
+            self.scroll_dip,
+            None,
+        );
         self.active_group_drag = Some(ActiveGroupDrag {
             source_group_id: group.group_id.clone(),
             pointer_viewport_dip,
@@ -257,11 +274,18 @@ impl App {
         let Some(drag) = self.active_group_drag.take() else {
             return false;
         };
+        let before_board = self.tile_board.clone();
         let moved = drag.target.as_ref().is_some_and(|target| {
             apply_group_drag_target(&mut self.tile_board, &drag.source_group_id, target)
         });
         if moved {
-            self.push_undo_snapshot();
+            if self.undo_stack.last() != Some(&before_board) {
+                self.undo_stack.push(before_board);
+                if self.undo_stack.len() > 15 {
+                    self.undo_stack.remove(0);
+                }
+                self.redo_stack.clear();
+            }
             self.tile_board.groups = self.tile_board.groups.clone();
             self.hovered = None;
             self.hovered_group_header = None;
@@ -392,6 +416,7 @@ impl App {
             || self.active_tile_drag.is_some()
             || self.active_tile_resize.is_some()
             || self.active_group_drag.is_some()
+            || self.pending_group_drag.is_some()
             || self.active_marquee.is_some()
             || self.pending_marquee.is_some();
         if self.active_marquee.take().is_some() || self.pending_marquee.take().is_some() {

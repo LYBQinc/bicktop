@@ -588,6 +588,8 @@ impl TileBoard {
                         child.id = stable_tile_id(&child.target);
                     }
                     child.size = child.size.normalized();
+                    child.grid_col = None;
+                    child.grid_row = None;
                     child.folder_children.clear();
                     true
                 });
@@ -659,7 +661,9 @@ impl TileBoard {
             return None;
         }
         if self.tiles[target_index].kind == TileSourceKind::TileFolder {
-            let source = self.tiles.remove(source_index);
+            let mut source = self.tiles.remove(source_index);
+            source.grid_col = None;
+            source.grid_row = None;
             let adj_target = if source_index < target_index {
                 target_index - 1
             } else {
@@ -677,9 +681,11 @@ impl TileBoard {
             return Some(folder.id.clone());
         }
         let target_id = self.tiles[target_index].id.clone();
-        let source = self.tiles.remove(source_index);
+        let mut source = self.tiles.remove(source_index);
+        source.grid_col = None;
+        source.grid_row = None;
         let adj_target = self.tiles.iter().position(|t| t.id == target_id)?;
-        let target = self.tiles[adj_target].clone();
+        let mut target = self.tiles[adj_target].clone();
         let folder_key = format!("bicktop:folder:{}", target.id);
         let mut folder = Tile::new(
             TileSourceKind::TileFolder,
@@ -695,6 +701,8 @@ impl TileBoard {
         }
         folder.grid_col = target.grid_col;
         folder.grid_row = target.grid_row;
+        target.grid_col = None;
+        target.grid_row = None;
         folder.folder_children = vec![target, source];
         let folder_id = folder.id.clone();
         self.tiles[adj_target] = folder;
@@ -717,6 +725,10 @@ impl TileBoard {
         let len = self.tiles[folder_pos].folder_children.len();
         if from_index >= len || to_index >= len || from_index == to_index {
             return false;
+        }
+        for c in &mut self.tiles[folder_pos].folder_children {
+            c.grid_col = None;
+            c.grid_row = None;
         }
         let child = self.tiles[folder_pos].folder_children.remove(from_index);
         self.tiles[folder_pos]

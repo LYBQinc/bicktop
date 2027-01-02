@@ -154,6 +154,7 @@ pub use tile_ui::{
     assign_tile_group, hit_test_placements, pack_grouped, pack_grouped_preserving_bands,
     pack_grouped_with_metrics, preset_or_accent, reorder_tile, resize_tiles, resolve_drag_target,
     resolve_free_drag_target, resolve_free_drag_target_with_options, resolve_group_drag_target,
-    spatial_neighbor, unpin_tile, visible_tile_indices, visual_tile_order,
+    resolve_group_drag_target_for_board, spatial_neighbor, unpin_tile, visible_tile_indices,
+    visual_tile_order,
 };
 pub use tiles::{TileEntry, TileKind};

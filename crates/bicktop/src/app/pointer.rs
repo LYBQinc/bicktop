@@ -429,6 +429,7 @@ impl App {
                 GroupHeaderHit::Collapse(index) => self.toggle_group_header(index),
                 GroupHeaderHit::Rename(index) => {
                     self.pending_group_drag = Some((index, x, y));
+                    acquire_window_capture(self.hwnd);
                     true
                 }
                 GroupHeaderHit::Drag(index) => self.begin_group_drag(index),
@@ -528,6 +529,7 @@ impl App {
             return true;
         }
         if let Some((group_index, _, _)) = self.pending_group_drag.take() {
+            release_window_capture(self.hwnd);
             return self.begin_rename_group(group_index);
         }
         if let Some(resize) = self.active_tile_resize.take() {

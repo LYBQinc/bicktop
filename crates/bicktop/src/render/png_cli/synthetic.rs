@@ -402,7 +402,6 @@ fn synthetic_render_model_with_options<'a>(
         view_transition_old_opacity: 1.0,
         search_query: Cow::Borrowed(""),
         ime_composition: Cow::Borrowed(""),
-        import_mode: false,
         expanded_tile_folder: None,
         folder_child_drag: None,
         start_tree_drag: None,

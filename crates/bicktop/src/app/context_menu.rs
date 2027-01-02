@@ -711,12 +711,6 @@ impl App {
             MenuCommand::RemoveFromTileFolder => {}
             MenuCommand::ToggleImportMode => {
                 self.import_mode = !self.import_mode;
-                self.status_text = if self.import_mode {
-                    "已进入固定模式：拖入文件不会自动收起，按 Win 键退出".to_owned()
-                } else {
-                    "已退出固定模式".to_owned()
-                };
-                self.status_is_error = false;
             }
             MenuCommand::CreateGroup => {
                 let _ = self.create_empty_group();

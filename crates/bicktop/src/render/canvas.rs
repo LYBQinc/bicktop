@@ -594,10 +594,6 @@ impl<'a> Painter<'a> {
             }
         }
 
-        if draw_result.is_ok() && model.import_mode {
-            draw_result = self.draw_import_mode_banner(grid);
-        }
-
         if draw_result.is_ok()
             && let Some(drag) = active_group_drag
             && let Some(group) = layout

@@ -698,7 +698,6 @@ impl<'a> RenderModel<'a> {
             view_transition_old_opacity: app.view_transition_old_opacity,
             search_query: Cow::Borrowed(app.search_input.query()),
             ime_composition: Cow::Borrowed(&app.ime_composition),
-            import_mode: app.import_mode,
             expanded_tile_folder: app.expanded_tile_folder.as_deref(),
             folder_child_drag: app.active_folder_child_drag.as_ref(),
             start_tree_drag: app.active_start_tree_drag.as_ref(),

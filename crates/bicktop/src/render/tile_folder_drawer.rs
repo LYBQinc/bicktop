@@ -211,32 +211,4 @@ impl<'a> Painter<'a> {
         }
         Ok(())
     }
-
-    /// Renders a subtle banner at the top of the canvas when Import Mode is active.
-    pub(super) fn draw_import_mode_banner(&self, grid: GridGeometry) -> Result<(), String> {
-        let banner_h = self.px(28.0);
-        let center_x = (grid.viewport_left + grid.viewport_right) * 0.5;
-        let width = self
-            .px(390.0)
-            .min((grid.viewport_right - grid.viewport_left - 24.0).max(160.0));
-        let bounds = rect(
-            center_x - width * 0.5,
-            grid.grid_top + self.px(4.0),
-            center_x + width * 0.5,
-            grid.grid_top + self.px(4.0) + banner_h,
-        );
-        self.round_rect(
-            bounds,
-            banner_h * 0.5,
-            fade(self.accent, 0.28),
-            fade(self.accent, 0.85),
-            self.px(1.0).max(1.0),
-        );
-        self.text_center(
-            "固定模式已开启 · 可拖入多个文件 · 按 Win 键退出",
-            SMALL_BOLD,
-            TEXT_PRIMARY,
-            bounds,
-        )
-    }
 }

@@ -15,9 +15,12 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_ROUNDED_RECT, ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RenderTarget,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT, ID2D1Geometry, ID2D1LinearGradientBrush, ID2D1PathGeometry,
+    ID2D1RenderTarget,
 };
+use windows::core::Interface;
 
 use crate::gfx::ComGuard;
 use crate::gfx::d2d::RenderSurface;
@@ -1529,49 +1532,6 @@ fn fill_round_grad(
     }
 }
 
-fn make_lens_profile(
-    t: &ID2D1RenderTarget,
-    cx: f32,
-    cy: f32,
-    half_w: f32,
-    half_h: f32,
-    curve: f32,
-    s: f32,
-) -> Option<ID2D1PathGeometry> {
-    let factory = unsafe { t.GetFactory() }.ok()?;
-    let geo = unsafe { factory.CreatePathGeometry() }.ok()?;
-    let sink = unsafe { geo.Open() }.ok()?;
-    let pt = |x: f32, y: f32| Vector2 { x: x * s, y: y * s };
-    let top = cy - half_h;
-    let bot = cy + half_h;
-    let bulge = (curve * 10.5).clamp(-10.0, 12.0);
-    let edge_t = if curve >= 0.0 {
-        (half_w * 0.26).clamp(2.8, 5.5)
-    } else {
-        (half_w * 0.56).clamp(6.0, 12.0)
-    };
-    let lx = cx - edge_t;
-    let rx = cx + edge_t;
-    unsafe {
-        sink.BeginFigure(pt(lx, top), D2D1_FIGURE_BEGIN_FILLED);
-        sink.AddLine(pt(rx, top));
-        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: pt(rx + bulge, cy - half_h * 0.44),
-            point2: pt(rx + bulge, cy + half_h * 0.44),
-            point3: pt(rx, bot),
-        });
-        sink.AddLine(pt(lx, bot));
-        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: pt(lx - bulge, cy + half_h * 0.44),
-            point2: pt(lx - bulge, cy - half_h * 0.44),
-            point3: pt(lx, top),
-        });
-        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink.Close().ok()?;
-    }
-    Some(geo)
-}
-
 fn draw_minimalist_eye(t: &ID2D1RenderTarget, eye_x: f32, ray_y: f32, s: f32) {
     let col = c_white(0.86);
     // Clean two-line `<` eyelid silhouette
@@ -1742,6 +1702,762 @@ fn draw_chrome_post_and_carriage(
     );
 }
 
+/// Approximate studio key-light wrap along a horizontal metal cylinder (`0.0` top → `1.0` bottom).
+fn metal_light(y_norm: f32) -> f32 {
+    let t = y_norm.clamp(0.0, 1.0);
+    let primary = (-((t - 0.25) / 0.14).powi(2)).exp();
+    let bounce = (-((t - 0.85) / 0.15).powi(2)).exp() * 0.42;
+    let ambient = 0.16;
+    (ambient + primary * 0.88 + bounce).clamp(0.12, 1.0)
+}
+
+#[inline]
+fn scale_rgb(rgb: [u8; 3], k: f32) -> [u8; 3] {
+    [
+        (f32::from(rgb[0]) * k).clamp(0.0, 255.0).round() as u8,
+        (f32::from(rgb[1]) * k).clamp(0.0, 255.0).round() as u8,
+        (f32::from(rgb[2]) * k).clamp(0.0, 255.0).round() as u8,
+    ]
+}
+
+#[inline]
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let f = t.clamp(0.0, 1.0);
+    [
+        (f32::from(a[0]) * (1.0 - f) + f32::from(b[0]) * f)
+            .clamp(0.0, 255.0)
+            .round() as u8,
+        (f32::from(a[1]) * (1.0 - f) + f32::from(b[1]) * f)
+            .clamp(0.0, 255.0)
+            .round() as u8,
+        (f32::from(a[2]) * (1.0 - f) + f32::from(b[2]) * f)
+            .clamp(0.0, 255.0)
+            .round() as u8,
+    ]
+}
+
+fn barrel_alloy(cat: GlassFilterCategory) -> ([u8; 3], [u8; 3]) {
+    // Returns `(mid_alloy_rgb, specular_highlight_rgb)`
+    match cat {
+        GlassFilterCategory::Mask => ([0x5E, 0x67, 0x74], [0xD4, 0xDF, 0xEC]), // Gunmetal titanium
+        GlassFilterCategory::Comprehensive => ([0xC8, 0x9B, 0x3C], [0xFF, 0xEC, 0xA8]), // Brass gold
+        GlassFilterCategory::Basic => ([0xA6, 0xB0, 0xBC], [0xF2, 0xF6, 0xFC]), // Brushed silver alu
+        GlassFilterCategory::Optical => ([0x8A, 0x9D, 0xB0], [0xE4, 0xF2, 0xFF]), // Nickel-steel
+        GlassFilterCategory::Volumetric => ([0xB8, 0x7D, 0x4E], [0xFF, 0xD8, 0xB4]), // Warm bronze
+        GlassFilterCategory::Custom => ([0x2E, 0x33, 0x3C], [0xB8, 0xC6, 0xD8]), // Black titanium
+    }
+}
+
+fn metallic_cylinder_stops(cat: GlassFilterCategory, alpha: f32) -> Vec<(f32, D2D1_COLOR_F)> {
+    let (mid, hi) = barrel_alloy(cat);
+    let dark = scale_rgb(mid, 0.24);
+    let deep = scale_rgb(mid, 0.42);
+    let bounce = mix_rgb(mid, hi, 0.34);
+    vec![
+        (0.00, c_rgba(dark, alpha)),
+        (0.11, c_rgba(deep, alpha)),
+        (0.25, c_rgba(hi, alpha)),
+        (0.41, c_rgba(mid, alpha)),
+        (0.67, c_rgba(scale_rgb(mid, 0.28), alpha)),
+        (0.85, c_rgba(bounce, alpha)),
+        (1.00, c_rgba(dark, alpha)),
+    ]
+}
+
+/// Builds the exact 3/4 oblique cylindrical barrel outer crescent connecting the
+/// front right half-ellipse to the back right half-ellipse using cubic Beziers.
+fn make_barrel_band_geometry(
+    t: &ID2D1RenderTarget,
+    front_cx: f32,
+    back_cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    s: f32,
+) -> Option<ID2D1PathGeometry> {
+    const K: f32 = 0.552_284_8;
+    let factory = unsafe { t.GetFactory() }.ok()?;
+    let geo = unsafe { factory.CreatePathGeometry() }.ok()?;
+    let sink = unsafe { geo.Open() }.ok()?;
+    let pt = |x: f32, y: f32| Vector2 { x: x * s, y: y * s };
+    let kx = rx * K;
+    let ky = ry * K;
+    unsafe {
+        sink.BeginFigure(pt(back_cx, cy - ry), D2D1_FIGURE_BEGIN_FILLED);
+        // Back right half-ellipse: top -> right -> bottom
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(back_cx + kx, cy - ry),
+            point2: pt(back_cx + rx, cy - ky),
+            point3: pt(back_cx + rx, cy),
+        });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(back_cx + rx, cy + ky),
+            point2: pt(back_cx + kx, cy + ry),
+            point3: pt(back_cx, cy + ry),
+        });
+        // Bottom edge forward
+        sink.AddLine(pt(front_cx, cy + ry));
+        // Front right half-ellipse: bottom -> right -> top
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(front_cx + kx, cy + ry),
+            point2: pt(front_cx + rx, cy + ky),
+            point3: pt(front_cx + rx, cy),
+        });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(front_cx + rx, cy - ky),
+            point2: pt(front_cx + kx, cy - ry),
+            point3: pt(front_cx, cy - ry),
+        });
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close().ok()?;
+    }
+    Some(geo)
+}
+
+fn push_geometry_mask(
+    t: &ID2D1RenderTarget,
+    geom: &ID2D1Geometry,
+    bounds: D2D_RECT_F,
+    opacity: f32,
+) -> Option<windows::Win32::Graphics::Direct2D::ID2D1Layer> {
+    let layer = unsafe { t.CreateLayer(None) }.ok()?;
+    let mut params = D2D1_LAYER_PARAMETERS {
+        contentBounds: bounds,
+        geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone())),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: Matrix3x2::identity(),
+        opacity: opacity.clamp(0.0, 1.0),
+        opacityBrush: std::mem::ManuallyDrop::new(None),
+        layerOptions: D2D1_LAYER_OPTIONS_NONE,
+    };
+    unsafe {
+        t.PushLayer(&params, &layer);
+        std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+    }
+    Some(layer)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_barrel_texture(
+    t: &ID2D1RenderTarget,
+    cat: GlassFilterCategory,
+    front_cx: f32,
+    depth: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    en: f32,
+    s: f32,
+) {
+    let top_y = cy - ry;
+    let h = ry * 2.0;
+    let right_x_at = |cx: f32, y_norm: f32| -> f32 {
+        let ny = (y_norm * 2.0 - 1.0).clamp(-1.0, 1.0);
+        cx + rx * (1.0 - ny * ny).max(0.0).sqrt()
+    };
+
+    match cat {
+        GlassFilterCategory::Mask => {
+            // 无纹饰 · Turned satin gunmetal + crisp twin chamfered rim rings
+            for u in [0.22_f32, 0.78] {
+                let mut prev = (0.0_f32, 0.0_f32);
+                let steps = 18;
+                for k in 0..=steps {
+                    let yn = k as f32 / steps as f32;
+                    let x = right_x_at(front_cx + depth * u, yn);
+                    let y = top_y + h * yn;
+                    if k > 0 {
+                        let lum = metal_light(yn);
+                        draw_line(t, prev, (x, y), c_white(lum * 0.42 * en), 0.75, s);
+                    }
+                    prev = (x, y);
+                }
+            }
+        }
+        GlassFilterCategory::Comprehensive => {
+            // 密集竖纹 · Dense vertical flutes wrapping along curved brass barrel
+            let flute_count = 6usize;
+            let steps = 18usize;
+            for f in 0..flute_count {
+                let u = (f as f32 + 0.5) / flute_count as f32;
+                let mut prev = (0.0_f32, 0.0_f32);
+                for k in 0..=steps {
+                    let yn = k as f32 / steps as f32;
+                    let x = right_x_at(front_cx + depth * u, yn);
+                    let y = top_y + h * yn;
+                    if k > 0 {
+                        let lum = metal_light(yn);
+                        draw_line(
+                            t,
+                            (prev.0 - 0.55, prev.1),
+                            (x - 0.55, y),
+                            c_rgba([0x1A, 0x10, 0x04], 0.58 * en),
+                            0.95,
+                            s,
+                        );
+                        draw_line(
+                            t,
+                            (prev.0 + 0.55, prev.1),
+                            (x + 0.55, y),
+                            c_rgba([0xFF, 0xF2, 0xC0], lum * 0.72 * en),
+                            0.85,
+                            s,
+                        );
+                    }
+                    prev = (x, y);
+                }
+            }
+        }
+        GlassFilterCategory::Basic => {
+            // 横纹 · 15 precision horizontal lathe grooves
+            let count = 15usize;
+            for k in 1..count {
+                let yn = k as f32 / count as f32;
+                let y = top_y + h * yn;
+                let x0 = right_x_at(front_cx, yn) - 0.5;
+                let x1 = x0 + depth + 1.0;
+                let lum = metal_light(yn);
+                draw_line(
+                    t,
+                    (x0, y - 0.55),
+                    (x1, y - 0.55),
+                    c_rgba([0x10, 0x14, 0x1A], 0.52 * en),
+                    0.85,
+                    s,
+                );
+                draw_line(
+                    t,
+                    (x0, y + 0.55),
+                    (x1, y + 0.55),
+                    c_white(lum * 0.74 * en),
+                    0.75,
+                    s,
+                );
+            }
+        }
+        GlassFilterCategory::Optical => {
+            // 细密斜纹 · Diagonal machined diamond knurling cuts
+            let cuts = 14isize;
+            for k in -2..cuts {
+                let y_start = top_y + h * (k as f32 / (cuts - 2) as f32);
+                let y_end = y_start + depth * 0.92;
+                let yn_mid = ((y_start + y_end) * 0.5 - top_y) / h.max(1.0);
+                let lum = metal_light(yn_mid);
+                let x0 = front_cx + rx * 0.25;
+                let x1 = front_cx + rx + depth + 1.0;
+                draw_line(
+                    t,
+                    (x0, y_start),
+                    (x1, y_end),
+                    c_rgba([0x0E, 0x14, 0x1C], 0.44 * en),
+                    0.85,
+                    s,
+                );
+                draw_line(
+                    t,
+                    (x0, y_start + 0.85),
+                    (x1, y_end + 0.85),
+                    c_rgba([0xE8, 0xF6, 0xFF], lum * 0.64 * en),
+                    0.72,
+                    s,
+                );
+            }
+        }
+        GlassFilterCategory::Volumetric => {
+            // 波浪纹 · Smooth sinusoidal vertical wave ridges wrapping along bronze barrel
+            let ridge_count = 5usize;
+            let steps = 24usize;
+            for f in 0..ridge_count {
+                let u = (f as f32 + 0.5) / ridge_count as f32;
+                let mut prev = (0.0_f32, 0.0_f32);
+                for k in 0..=steps {
+                    let yn = k as f32 / steps as f32;
+                    let wave = (yn * std::f32::consts::PI * 6.0).sin() * 1.45;
+                    let x = right_x_at(front_cx + depth * u, yn) + wave;
+                    let y = top_y + h * yn;
+                    if k > 0 {
+                        let lum = metal_light(yn);
+                        draw_line(
+                            t,
+                            (prev.0 - 0.65, prev.1),
+                            (x - 0.65, y),
+                            c_rgba([0x24, 0x10, 0x06], 0.54 * en),
+                            1.0,
+                            s,
+                        );
+                        draw_line(
+                            t,
+                            (prev.0 + 0.65, prev.1),
+                            (x + 0.65, y),
+                            c_rgba([0xFF, 0xE2, 0xBE], lum * 0.78 * en),
+                            0.9,
+                            s,
+                        );
+                    }
+                    prev = (x, y);
+                }
+            }
+        }
+        GlassFilterCategory::Custom => {
+            // 精密刻度环 · Laser-etched silver micrometer Vernier ticks on black titanium
+            let ticks = 19usize;
+            for k in 1..ticks {
+                let yn = k as f32 / ticks as f32;
+                let y = top_y + h * yn;
+                let major = k % 3 == 0;
+                let x_edge = right_x_at(front_cx, yn);
+                let len = if major { depth * 0.72 } else { depth * 0.40 };
+                let lum = metal_light(yn);
+                draw_line(
+                    t,
+                    (x_edge + 1.0, y),
+                    (x_edge + 1.0 + len, y),
+                    c_rgba([0xDC, 0xE8, 0xF8], (0.34 + lum * 0.56) * en),
+                    if major { 0.95 } else { 0.68 },
+                    s,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_glass_face_interior(
+    t: &ID2D1RenderTarget,
+    layer: &GlassFilterLayer,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    en: f32,
+    s: f32,
+) {
+    let base_rect = DipRect::new(cx - rx, cy - ry, rx * 2.0, ry * 2.0);
+    // Base optical glass fill per filter kind
+    let stops: Vec<(f32, D2D1_COLOR_F)> = match layer.kind {
+        GlassFilterKind::ShapeMask => vec![
+            (0.0, c_rgba([0x20, 0x24, 0x2B], 0.96 * en)),
+            (1.0, c_rgba([0x0D, 0x10, 0x15], 0.98 * en)),
+        ],
+        GlassFilterKind::EdgeBevel => vec![
+            (0.0, c_rgba([0xB8, 0xE8, 0xFF], 0.80 * en)),
+            (0.55, c_rgba([0x3A, 0x8A, 0xC4], 0.62 * en)),
+            (1.0, c_rgba([0x1B, 0x42, 0x70], 0.82 * en)),
+        ],
+        GlassFilterKind::MacroLens => vec![
+            (0.0, c_rgba([0xD4, 0xF2, 0xFF], 0.82 * en)),
+            (0.45, c_rgba([0x54, 0xA2, 0xDA], 0.66 * en)),
+            (1.0, c_rgba([0x1A, 0x4C, 0x80], 0.82 * en)),
+        ],
+        GlassFilterKind::OpticalMosaic => vec![
+            (0.0, c_rgba([0xA8, 0xD2, 0xEE], 0.78 * en)),
+            (0.5, c_rgba([0x4C, 0x7A, 0xA2], 0.68 * en)),
+            (1.0, c_rgba([0x24, 0x3C, 0x56], 0.80 * en)),
+        ],
+        GlassFilterKind::PebbleRipple => vec![
+            (0.0, c_rgba([0xAE, 0xEA, 0xF6], 0.78 * en)),
+            (0.5, c_rgba([0x3C, 0x8E, 0xAA], 0.66 * en)),
+            (1.0, c_rgba([0x18, 0x46, 0x5A], 0.80 * en)),
+        ],
+        GlassFilterKind::FrostedBlur | GlassFilterKind::MistHaze => vec![
+            (0.0, c_rgba([0xF2, 0xF6, 0xFA], 0.84 * en)),
+            (0.55, c_rgba([0xC2, 0xCE, 0xDC], 0.74 * en)),
+            (1.0, c_rgba([0x8E, 0x9E, 0xB2], 0.82 * en)),
+        ],
+        GlassFilterKind::GlareHighlight => vec![
+            (0.0, c_rgba([0xB6, 0xF5, 0xE6], 0.74 * en)),
+            (0.45, c_rgba([0x3E, 0xA2, 0xB8], 0.66 * en)),
+            (1.0, c_rgba([0x5A, 0x56, 0xB2], 0.80 * en)),
+        ],
+        GlassFilterKind::Tint => {
+            let gel = layer.color.channels();
+            vec![
+                (0.0, c_rgba(mix_rgb(gel, [255, 255, 255], 0.30), 0.88 * en)),
+                (0.55, c_rgba(gel, 0.84 * en)),
+                (1.0, c_rgba(scale_rgb(gel, 0.44), 0.92 * en)),
+            ]
+        }
+        GlassFilterKind::ScreenBright => {
+            let gel = layer.color.channels();
+            vec![
+                (0.0, c_rgba(mix_rgb(gel, [255, 255, 255], 0.25), 0.90 * en)),
+                (0.5, c_rgba(gel, 0.88 * en)),
+                (1.0, c_rgba([0x66, 0x6C, 0x74], 0.92 * en)),
+            ]
+        }
+        GlassFilterKind::Dimming => vec![
+            (0.0, c_rgba([0x3C, 0x42, 0x4C], 0.90 * en)),
+            (0.55, c_rgba([0x14, 0x17, 0x1C], 0.94 * en)),
+            (1.0, c_rgba([0x0A, 0x0C, 0x10], 0.96 * en)),
+        ],
+        GlassFilterKind::ColorBalance => vec![
+            (0.0, c_rgba([0xFF, 0x7E, 0x9C], 0.82 * en)),
+            (0.5, c_rgba([0x5C, 0xD8, 0xA2], 0.78 * en)),
+            (1.0, c_rgba([0x4C, 0x98, 0xF8], 0.84 * en)),
+        ],
+        GlassFilterKind::ToneCurve => vec![
+            (0.0, c_rgba([0x1D, 0x22, 0x2E], 0.94 * en)),
+            (1.0, c_rgba([0x0C, 0x0F, 0x16], 0.96 * en)),
+        ],
+        GlassFilterKind::LookVintage => vec![
+            (0.0, c_rgba([0xF2, 0xD2, 0x9E], 0.82 * en)),
+            (0.55, c_rgba([0xA6, 0x72, 0x3C], 0.80 * en)),
+            (1.0, c_rgba([0x42, 0x26, 0x14], 0.88 * en)),
+        ],
+        GlassFilterKind::LookBlueHour => vec![
+            (0.0, c_rgba([0x7A, 0xC8, 0xFF], 0.84 * en)),
+            (0.55, c_rgba([0x28, 0x5C, 0xB8], 0.84 * en)),
+            (1.0, c_rgba([0x14, 0x24, 0x5E], 0.92 * en)),
+        ],
+        GlassFilterKind::LookRoseViolet => vec![
+            (0.0, c_rgba([0xFF, 0xBC, 0xDC], 0.84 * en)),
+            (0.55, c_rgba([0xB4, 0x54, 0xB8], 0.82 * en)),
+            (1.0, c_rgba([0x48, 0x1C, 0x68], 0.90 * en)),
+        ],
+        GlassFilterKind::LookWarmGold => vec![
+            (0.0, c_rgba([0xFF, 0xE6, 0x96], 0.86 * en)),
+            (0.55, c_rgba([0xD4, 0x8E, 0x28], 0.82 * en)),
+            (1.0, c_rgba([0x5A, 0x34, 0x0E], 0.90 * en)),
+        ],
+        GlassFilterKind::LookMonoFilm => vec![
+            (0.0, c_rgba([0xDC, 0xE0, 0xE6], 0.86 * en)),
+            (0.55, c_rgba([0x68, 0x6E, 0x76], 0.86 * en)),
+            (1.0, c_rgba([0x1E, 0x22, 0x28], 0.92 * en)),
+        ],
+        GlassFilterKind::LookTealCinema => vec![
+            (0.0, c_rgba([0x66, 0xD8, 0xD2], 0.84 * en)),
+            (0.52, c_rgba([0x1C, 0x6C, 0x78], 0.84 * en)),
+            (1.0, c_rgba([0xC8, 0x74, 0x32], 0.86 * en)),
+        ],
+        GlassFilterKind::MicroScratch => vec![
+            (0.0, c_rgba([0xB8, 0xD4, 0xEC], 0.72 * en)),
+            (0.55, c_rgba([0x4E, 0x6A, 0x88], 0.66 * en)),
+            (1.0, c_rgba([0x24, 0x36, 0x4C], 0.78 * en)),
+        ],
+    };
+    if let Some(gb) = make_linear_brush(
+        t,
+        (base_rect.x, base_rect.y),
+        (base_rect.right(), base_rect.bottom()),
+        &stops,
+        s,
+    ) {
+        unsafe {
+            t.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: Vector2 {
+                        x: cx * s,
+                        y: cy * s,
+                    },
+                    radiusX: rx * s,
+                    radiusY: ry * s,
+                },
+                &gb,
+            );
+        }
+    }
+
+    // Filter-specific optical interior motifs
+    match layer.kind {
+        GlassFilterKind::ShapeMask => {
+            let cut_r = match layer.mask_style {
+                WindowCornerMask::Sharp => 0.0,
+                WindowCornerMask::Rounded => 4.0,
+                WindowCornerMask::Squircle => 5.5,
+                WindowCornerMask::Chamfer => 1.5,
+            };
+            let win = DipRect::new(cx - rx * 0.50, cy - ry * 0.50, rx, ry);
+            fill_round_grad(
+                t,
+                win,
+                cut_r,
+                (win.x, win.y),
+                (win.right(), win.bottom()),
+                &[
+                    (0.0, c_rgba([0x96, 0xDC, 0xFF], 0.52 * en)),
+                    (1.0, c_rgba([0x1C, 0x46, 0x6C], 0.34 * en)),
+                ],
+                Some((c_white(0.75 * en), 0.9)),
+                s,
+            );
+        }
+        GlassFilterKind::EdgeBevel => {
+            if let Ok(b) =
+                unsafe { t.CreateSolidColorBrush(&c_rgba([0xA8, 0xEE, 0xFF], 0.55 * en), None) }
+            {
+                unsafe {
+                    t.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 {
+                                x: cx * s,
+                                y: cy * s,
+                            },
+                            radiusX: (rx - 2.2) * s,
+                            radiusY: (ry - 2.8) * s,
+                        },
+                        &b,
+                        1.8 * s,
+                        None,
+                    );
+                }
+            }
+            draw_line(
+                t,
+                (cx - rx * 0.65, cy + ry * 0.45),
+                (cx + rx * 0.72, cy - ry * 0.42),
+                c_rgba([0xFF, 0xB8, 0x7A], 0.42 * en),
+                1.0,
+                s,
+            );
+        }
+        GlassFilterKind::MacroLens => {
+            // Curved convex/concave meniscus reflection arc
+            if let Ok(factory) = unsafe { t.GetFactory() }
+                && let Ok(geo) = unsafe { factory.CreatePathGeometry() }
+                && let Ok(sink) = unsafe { geo.Open() }
+            {
+                let dir = if layer.param1 >= 0.0 { -1.0 } else { 1.0 };
+                let pt = |x: f32, y: f32| Vector2 { x: x * s, y: y * s };
+                unsafe {
+                    sink.BeginFigure(
+                        pt(cx + dir * rx * 0.12, cy - ry * 0.70),
+                        D2D1_FIGURE_BEGIN_HOLLOW,
+                    );
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pt(cx + dir * rx * 0.68, cy - ry * 0.25),
+                        point2: pt(cx + dir * rx * 0.68, cy + ry * 0.25),
+                        point3: pt(cx + dir * rx * 0.12, cy + ry * 0.70),
+                    });
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    let _ = sink.Close();
+                }
+                if let Ok(b) = unsafe { t.CreateSolidColorBrush(&c_white(0.55 * en), None) } {
+                    unsafe { t.DrawGeometry(&geo, &b, 1.5 * s, None) };
+                }
+            }
+        }
+        GlassFilterKind::OpticalMosaic => {
+            let cols = 3usize;
+            let rows = 5usize;
+            let cw = rx * 2.0 / cols as f32;
+            let ch = ry * 2.0 / rows as f32;
+            for gy in 0..rows {
+                for gx in 0..cols {
+                    let x0 = cx - rx + gx as f32 * cw;
+                    let y0 = cy - ry + gy as f32 * ch;
+                    if (gx + gy) % 2 == 0 {
+                        fill_round(
+                            t,
+                            DipRect::new(x0 + 0.5, y0 + 0.5, cw - 1.0, ch - 1.0),
+                            0.5,
+                            c_white(0.14 * en),
+                            None,
+                            s,
+                        );
+                    }
+                    draw_line(
+                        t,
+                        (x0, y0),
+                        (x0 + cw, y0),
+                        c_rgba([0x10, 0x20, 0x30], 0.28 * en),
+                        0.6,
+                        s,
+                    );
+                    draw_line(
+                        t,
+                        (x0, y0),
+                        (x0, y0 + ch),
+                        c_rgba([0x10, 0x20, 0x30], 0.24 * en),
+                        0.6,
+                        s,
+                    );
+                }
+            }
+        }
+        GlassFilterKind::PebbleRipple => {
+            for k in 0..4 {
+                let y0 = cy - ry * 0.62 + k as f32 * ry * 0.42;
+                if let Ok(factory) = unsafe { t.GetFactory() }
+                    && let Ok(geo) = unsafe { factory.CreatePathGeometry() }
+                    && let Ok(sink) = unsafe { geo.Open() }
+                {
+                    let pt = |x: f32, y: f32| Vector2 { x: x * s, y: y * s };
+                    unsafe {
+                        sink.BeginFigure(pt(cx - rx, y0 + 2.0), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                            point1: pt(cx - rx * 0.35, y0 - 5.0),
+                            point2: pt(cx + rx * 0.35, y0 + 5.5),
+                            point3: pt(cx + rx, y0 - 1.0),
+                        });
+                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                        let _ = sink.Close();
+                    }
+                    if let Ok(b) = unsafe { t.CreateSolidColorBrush(&c_white(0.45 * en), None) } {
+                        unsafe { t.DrawGeometry(&geo, &b, 1.15 * s, None) };
+                    }
+                }
+            }
+        }
+        GlassFilterKind::ScreenBright => {
+            // Crisp diagonal split: upper-left colored tint vs lower-right grayscale
+            if let Ok(factory) = unsafe { t.GetFactory() }
+                && let Ok(geo) = unsafe { factory.CreatePathGeometry() }
+                && let Ok(sink) = unsafe { geo.Open() }
+            {
+                let pt = |x: f32, y: f32| Vector2 { x: x * s, y: y * s };
+                unsafe {
+                    sink.BeginFigure(pt(cx - rx * 1.1, cy + ry * 0.7), D2D1_FIGURE_BEGIN_FILLED);
+                    sink.AddLine(pt(cx + rx * 1.1, cy - ry * 0.7));
+                    sink.AddLine(pt(cx + rx * 1.2, cy + ry * 1.2));
+                    sink.AddLine(pt(cx - rx * 1.2, cy + ry * 1.2));
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    let _ = sink.Close();
+                }
+                if let Ok(b) =
+                    unsafe { t.CreateSolidColorBrush(&c_rgba([0x72, 0x78, 0x80], 0.88 * en), None) }
+                {
+                    unsafe { t.FillGeometry(&geo, &b, None) };
+                }
+            }
+            draw_line(
+                t,
+                (cx - rx, cy + ry * 0.62),
+                (cx + rx, cy - ry * 0.62),
+                c_white(0.68 * en),
+                0.9,
+                s,
+            );
+        }
+        GlassFilterKind::MicroScratch => {
+            draw_line(
+                t,
+                (cx - rx * 0.7, cy - ry * 0.45),
+                (cx + rx * 0.7, cy + ry * 0.08),
+                c_white(0.68 * en),
+                0.85,
+                s,
+            );
+            draw_line(
+                t,
+                (cx - rx * 0.6, cy + ry * 0.35),
+                (cx + rx * 0.8, cy - ry * 0.12),
+                c_white(0.54 * en),
+                0.75,
+                s,
+            );
+            draw_line(
+                t,
+                (cx - rx * 0.5, cy + ry * 0.60),
+                (cx + rx * 0.6, cy + ry * 0.28),
+                c_white(0.42 * en),
+                0.7,
+                s,
+            );
+        }
+        GlassFilterKind::ToneCurve => {
+            let mut prev = (0.0_f32, 0.0_f32);
+            for k in 0..=14 {
+                let u = k as f32 / 14.0;
+                let v = eval_curve_cpu(u, &layer.curve_master);
+                let px = cx - rx * 0.78 + rx * 1.56 * u;
+                let py = cy + ry * 0.66 - ry * 1.32 * v;
+                if k > 0 {
+                    draw_line(
+                        t,
+                        prev,
+                        (px, py),
+                        c_rgba(layer.kind.accent_rgb(), 0.98 * en),
+                        1.5,
+                        s,
+                    );
+                }
+                prev = (px, py);
+            }
+        }
+        GlassFilterKind::FrostedBlur | GlassFilterKind::MistHaze => {
+            draw_circle(
+                t,
+                cx - rx * 0.2,
+                cy - ry * 0.2,
+                rx * 0.75,
+                c_white(0.20 * en),
+                s,
+            );
+            draw_circle(
+                t,
+                cx + rx * 0.25,
+                cy + ry * 0.3,
+                rx * 0.62,
+                c_white(0.14 * en),
+                s,
+            );
+        }
+        GlassFilterKind::GlareHighlight => {
+            draw_circle(
+                t,
+                cx - rx * 0.18,
+                cy - ry * 0.28,
+                2.4,
+                c_white(0.90 * en),
+                s,
+            );
+            draw_line(
+                t,
+                (cx - rx * 0.18 - 6.0, cy - ry * 0.28),
+                (cx - rx * 0.18 + 6.0, cy - ry * 0.28),
+                c_white(0.75 * en),
+                0.9,
+                s,
+            );
+            draw_line(
+                t,
+                (cx - rx * 0.18, cy - ry * 0.28 - 8.0),
+                (cx - rx * 0.18, cy - ry * 0.28 + 8.0),
+                c_white(0.75 * en),
+                0.9,
+                s,
+            );
+        }
+        _ => {}
+    }
+
+    // Sharp multi-band diagonal studio glass reflection (inspired by schematic!)
+    if let Ok(factory) = unsafe { t.GetFactory() }
+        && let Ok(geo) = unsafe { factory.CreatePathGeometry() }
+        && let Ok(sink) = unsafe { geo.Open() }
+    {
+        let pt = |x: f32, y: f32| Vector2 { x: x * s, y: y * s };
+        unsafe {
+            // Primary angled light reflection band
+            sink.BeginFigure(pt(cx - rx * 1.15, cy + ry * 0.20), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(pt(cx + rx * 0.90, cy - ry * 0.98));
+            sink.AddLine(pt(cx + rx * 1.15, cy - ry * 0.62));
+            sink.AddLine(pt(cx - rx * 0.72, cy + ry * 0.62));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            // Secondary crisp thin highlight ribbon
+            sink.BeginFigure(pt(cx - rx * 0.55, cy + ry * 0.72), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(pt(cx + rx * 1.05, cy - ry * 0.36));
+            sink.AddLine(pt(cx + rx * 1.15, cy - ry * 0.16));
+            sink.AddLine(pt(cx - rx * 0.42, cy + ry * 0.92));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            let _ = sink.Close();
+        }
+        if let Some(refl_brush) = make_linear_brush(
+            t,
+            (cx - rx, cy - ry),
+            (cx + rx, cy + ry),
+            &[
+                (0.0, c_white(0.42 * en)),
+                (0.5, c_rgba([0xD4, 0xF4, 0xFF], 0.26 * en)),
+                (1.0, c_white(0.10 * en)),
+            ],
+            s,
+        ) {
+            unsafe { t.FillGeometry(&geo, &refl_brush, None) };
+        }
+    }
+}
+
 fn draw_optical_element(
     t: &ID2D1RenderTarget,
     layer: &GlassFilterLayer,
@@ -1750,529 +2466,162 @@ fn draw_optical_element(
     hov: bool,
     s: f32,
 ) {
+    let cat = layer.kind.category();
     let acc = layer.kind.accent_rgb();
-    let en = if layer.enabled { 1.0_f32 } else { 0.30_f32 };
+    let en = if layer.enabled { 1.0_f32 } else { 0.34_f32 };
+    let post_x = r.x + r.width * 0.5;
+    let cy = r.y + r.height * 0.5;
+    let ry = (r.height * 0.48).clamp(28.0, 42.0);
+    let rx = (ry * 0.45).clamp(13.0, 19.0);
+    let depth = (rx * 0.72).clamp(10.0, 14.5);
+    let front_cx = post_x - depth * 0.44;
+    let back_cx = front_cx + depth;
+    let bbox = D2D_RECT_F {
+        left: (front_cx - rx - 4.0) * s,
+        top: (cy - ry - 4.0) * s,
+        right: (back_cx + rx + 4.0) * s,
+        bottom: (cy + ry + 4.0) * s,
+    };
+
+    // Soft elliptical selection halo matching the round lens silhouette
+    if selected && let Ok(hb) = unsafe { t.CreateSolidColorBrush(&c_rgba(acc, 0.18), None) } {
+        unsafe {
+            t.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: Vector2 {
+                        x: (post_x + 0.5) * s,
+                        y: cy * s,
+                    },
+                    radiusX: (rx + depth * 0.58 + 3.5) * s,
+                    radiusY: (ry + 3.5) * s,
+                },
+                &hb,
+            );
+        }
+    }
+
+    // Machined dark cradle saddle clamp gripping the bottom of the lens barrel
+    let saddle_y = cy + ry - 3.0;
+    fill_round_grad(
+        t,
+        DipRect::new(post_x - 8.5, saddle_y, 17.0, 6.2),
+        2.0,
+        (post_x, saddle_y),
+        (post_x, saddle_y + 6.2),
+        &[
+            (0.0, c_rgba([0x5A, 0x62, 0x70], en)),
+            (0.45, c_rgba([0x24, 0x2A, 0x33], en)),
+            (1.0, c_rgba([0x10, 0x13, 0x18], en)),
+        ],
+        Some((c_white(0.24 * en), 0.7)),
+        s,
+    );
+
+    // 1. Cylindrical outer metallic barrel band + category-specific machined texture
+    let metal_stops = metallic_cylinder_stops(cat, en);
+    if let Some(band_geo) = make_barrel_band_geometry(t, front_cx, back_cx, cy, rx, ry, s) {
+        if let Some(mb) =
+            make_linear_brush(t, (front_cx, cy - ry), (front_cx, cy + ry), &metal_stops, s)
+        {
+            unsafe { t.FillGeometry(&band_geo, &mb, None) };
+        }
+        if let Ok(mask) = band_geo.cast::<ID2D1Geometry>()
+            && let Some(_layer) = push_geometry_mask(t, &mask, bbox, 1.0)
+        {
+            draw_barrel_texture(t, cat, front_cx, depth, cy, rx, ry, en, s);
+            unsafe { t.PopLayer() };
+        }
+        // Crisp dark AO contour + metallic outer highlight
+        if let Ok(ao) = unsafe { t.CreateSolidColorBrush(&c_rgba([0x08, 0x0A, 0x0E], 0.65), None) }
+        {
+            unsafe { t.DrawGeometry(&band_geo, &ao, 1.0 * s, None) };
+        }
+    }
+
+    // 2. Front metallic bezel ring (ellipse sharing the same anisotropic alloy gradient)
+    let front_ell = D2D1_ELLIPSE {
+        point: Vector2 {
+            x: front_cx * s,
+            y: cy * s,
+        },
+        radiusX: rx * s,
+        radiusY: ry * s,
+    };
+    if let Some(fb) =
+        make_linear_brush(t, (front_cx, cy - ry), (front_cx, cy + ry), &metal_stops, s)
+    {
+        unsafe { t.FillEllipse(&front_ell, &fb) };
+    }
     let rim_col = if selected {
         c_rgba(acc, 0.98)
     } else if hov {
-        c_white(0.88)
+        c_white(0.90)
     } else {
-        c_rgba([0xB4, 0xD8, 0xF0], 0.62 * en)
+        c_rgba(barrel_alloy(cat).1, 0.56 * en)
     };
-    let rim_w = if selected { 1.6 } else { 1.1 };
-    let cx = r.x + r.width * 0.5;
-    let cy = r.y + r.height * 0.5;
+    if let Ok(rb) = unsafe { t.CreateSolidColorBrush(&rim_col, None) } {
+        unsafe {
+            t.DrawEllipse(
+                &front_ell,
+                &rb,
+                (if selected { 1.45 } else { 0.95 }) * s,
+                None,
+            )
+        };
+    }
 
-    match layer.kind {
-        GlassFilterKind::MacroLens => {
-            // True biconvex (positive) or biconcave (negative) optical crown-glass lens
-            let half_w = (r.width * 0.44).clamp(11.0, 19.0);
-            let half_h = (r.height * 0.46).clamp(24.0, 38.0);
-            let curve = (layer.param1 / 1.1).clamp(-1.0, 1.0);
-            if let Some(geo) = make_lens_profile(t, cx, cy, half_w, half_h, curve, s) {
-                if let Some(gb) = make_linear_brush(
-                    t,
-                    (cx - half_w, cy - half_h),
-                    (cx + half_w, cy + half_h),
-                    &[
-                        (0.0, c_rgba([0xD4, 0xF2, 0xFF], 0.58 * en)),
-                        (0.38, c_rgba([0x78, 0xBC, 0xE6], 0.28 * en)),
-                        (0.72, c_rgba([0x28, 0x5A, 0x82], 0.24 * en)),
-                        (1.0, c_rgba([0xC2, 0xEC, 0xFF], 0.52 * en)),
-                    ],
-                    s,
-                ) {
-                    unsafe { t.FillGeometry(&geo, &gb, None) };
-                }
-                if let Ok(sb) = unsafe { t.CreateSolidColorBrush(&rim_col, None) } {
-                    unsafe { t.DrawGeometry(&geo, &sb, (rim_w + 0.35) * s, None) };
-                }
-            }
-            // Internal optical caustic highlight line along curved glass face
-            let hx = if curve >= 0.0 { -4.5 } else { -1.2 };
-            draw_line(
-                t,
-                (cx + hx, cy - half_h * 0.62),
-                (cx + hx * 0.4, cy + half_h * 0.14),
-                c_white(0.62 * en),
-                1.5,
-                s,
-            );
-            draw_circle(
-                t,
-                cx + hx * 0.45,
-                cy + half_h * 0.36,
-                1.4,
-                c_white(0.55 * en),
-                s,
-            );
-            // Machined anodized top/bottom lens collar clamps
-            for clamp_y in [cy - half_h - 2.5, cy + half_h - 2.0] {
-                fill_round_grad(
-                    t,
-                    DipRect::new(cx - 10.0, clamp_y, 20.0, 4.5),
-                    1.2,
-                    (cx, clamp_y),
-                    (cx, clamp_y + 4.5),
-                    &[
-                        (0.0, c_rgba([0x5A, 0x62, 0x6E], en)),
-                        (1.0, c_rgba([0x18, 0x1C, 0x22], en)),
-                    ],
-                    Some((c_white(0.24 * en), 0.7)),
-                    s,
-                );
-            }
-        }
-        GlassFilterKind::ShapeMask => {
-            // Precision matte-black anodized aluminum aperture stop with hex bolts
-            fill_round_grad(
-                t,
-                r,
-                3.0,
-                (r.x, r.y),
-                (r.right(), r.bottom()),
-                &[
-                    (0.0, c_rgba([0x36, 0x3C, 0x46], 0.96 * en)),
-                    (0.5, c_rgba([0x1D, 0x21, 0x28], 0.98 * en)),
-                    (1.0, c_rgba([0x11, 0x14, 0x19], 0.98 * en)),
-                ],
-                Some((rim_col, rim_w)),
-                s,
-            );
-            for (bx, by) in [
-                (r.x + 3.5, r.y + 3.5),
-                (r.right() - 3.5, r.y + 3.5),
-                (r.x + 3.5, r.bottom() - 3.5),
-                (r.right() - 3.5, r.bottom() - 3.5),
-            ] {
-                draw_circle(t, bx, by, 1.1, c_white(0.32 * en), s);
-            }
-            let cut_r = match layer.mask_style {
-                WindowCornerMask::Sharp => 0.0,
-                WindowCornerMask::Rounded => 6.0,
-                WindowCornerMask::Squircle => 9.0,
-                WindowCornerMask::Chamfer => 2.0,
-            };
-            let inner = DipRect::new(r.x + 5.5, r.y + 9.0, r.width - 11.0, r.height - 18.0);
-            fill_round_grad(
-                t,
-                inner,
-                cut_r,
-                (inner.x, inner.y),
-                (inner.right(), inner.bottom()),
-                &[
-                    (0.0, c_rgba([0x80, 0xD8, 0xFF], 0.24 * en)),
-                    (1.0, c_rgba([0x18, 0x30, 0x48], 0.14 * en)),
-                ],
-                Some((c_white(0.72 * en), 1.0)),
-                s,
+    // 3. Recessed dark threaded retaining flange ring
+    let flange_rx = (rx - 1.9).max(6.0);
+    let flange_ry = (ry - 2.1).max(12.0);
+    if let Ok(flange_b) =
+        unsafe { t.CreateSolidColorBrush(&c_rgba([0x0E, 0x11, 0x16], 0.90 * en), None) }
+    {
+        unsafe {
+            t.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: Vector2 {
+                        x: front_cx * s,
+                        y: cy * s,
+                    },
+                    radiusX: flange_rx * s,
+                    radiusY: flange_ry * s,
+                },
+                &flange_b,
             );
         }
-        GlassFilterKind::EdgeBevel => {
-            // 3D chamfered optical crystal prism block with visible thickness facet
-            let side = DipRect::new(r.x + 4.0, r.y - 2.0, r.width, r.height);
-            fill_round_grad(
-                t,
-                side,
-                3.5,
-                (side.x, side.y),
-                (side.right(), side.bottom()),
-                &[
-                    (0.0, c_rgba([0xB4, 0xD8, 0xFF], 0.26 * en)),
-                    (0.5, c_rgba([0xD4, 0x90, 0xFF], 0.18 * en)),
-                    (1.0, c_rgba([0x5A, 0xC8, 0xFF], 0.30 * en)),
-                ],
-                Some((c_rgba([0xA8, 0xE6, 0xFF], 0.56 * en), 0.9)),
-                s,
-            );
-            fill_round_grad(
-                t,
-                r,
-                3.5,
-                (r.x, r.y),
-                (r.right(), r.bottom()),
-                &[
-                    (0.0, c_rgba([0xE6, 0xF7, 0xFF], 0.42 * en)),
-                    (0.45, c_rgba([0x8C, 0xCE, 0xF2], 0.16 * en)),
-                    (1.0, c_rgba([0xC8, 0xEE, 0xFF], 0.34 * en)),
-                ],
-                Some((rim_col, rim_w)),
-                s,
-            );
-            // Crisp chromatic dispersion sheen lines
-            draw_line(
-                t,
-                (r.x + 4.0, r.y + 8.0),
-                (r.right() - 4.0, r.bottom() - 16.0),
-                c_white(0.58 * en),
-                1.5,
-                s,
-            );
-            draw_line(
-                t,
-                (r.x + 6.0, r.y + 18.0),
-                (r.right() - 6.0, r.bottom() - 7.0),
-                c_rgba([0x80, 0xE5, 0xFF], 0.48 * en),
-                0.9,
-                s,
-            );
-            draw_line(
-                t,
-                (r.x + 5.0, r.y + 20.0),
-                (r.right() - 7.0, r.bottom() - 5.0),
-                c_rgba([0xFF, 0xAE, 0x70], 0.32 * en),
-                0.8,
-                s,
-            );
-        }
-        GlassFilterKind::OpticalMosaic => {
-            // Fly's-eye crystal microlens array in slim black anodized frame
-            fill_round_grad(
-                t,
-                r,
-                3.0,
-                (r.x, r.y),
-                (r.right(), r.bottom()),
-                &[
-                    (0.0, c_rgba([0x28, 0x30, 0x3A], 0.90 * en)),
-                    (1.0, c_rgba([0x14, 0x18, 0x1E], 0.92 * en)),
-                ],
-                Some((rim_col, rim_w)),
-                s,
-            );
-            let cols = 3usize;
-            let rows = 5usize;
-            let cw = (r.width - 7.0) / cols as f32;
-            let ch = (r.height - 9.0) / rows as f32;
-            for gy in 0..rows {
-                for gx in 0..cols {
-                    let cell = DipRect::new(
-                        r.x + 3.5 + gx as f32 * cw + 0.7,
-                        r.y + 4.5 + gy as f32 * ch + 0.7,
-                        (cw - 1.4).max(2.0),
-                        (ch - 1.4).max(2.0),
-                    );
-                    fill_round_grad(
-                        t,
-                        cell,
-                        1.4,
-                        (cell.x, cell.y),
-                        (cell.right(), cell.bottom()),
-                        &[
-                            (0.0, c_rgba([0xDC, 0xF0, 0xFF], 0.44 * en)),
-                            (0.55, c_rgba([0x78, 0xAC, 0xD4], 0.22 * en)),
-                            (1.0, c_rgba([0x2E, 0x48, 0x62], 0.28 * en)),
-                        ],
-                        None,
-                        s,
-                    );
-                    draw_circle(
-                        t,
-                        cell.x + cell.width * 0.32,
-                        cell.y + cell.height * 0.30,
-                        1.0,
-                        c_white(0.42 * en),
-                        s,
-                    );
-                }
-            }
-        }
-        GlassFilterKind::PebbleRipple => {
-            // Sculpted cathedral wave glass slab
-            fill_round_grad(
-                t,
-                r,
-                5.0,
-                (r.x, r.y),
-                (r.right(), r.bottom()),
-                &[
-                    (0.0, c_rgba([0xC2, 0xEC, 0xFF], 0.40 * en)),
-                    (0.5, c_rgba([0x64, 0xA8, 0xCC], 0.22 * en)),
-                    (1.0, c_rgba([0x9C, 0xDC, 0xF8], 0.36 * en)),
-                ],
-                Some((rim_col, rim_w)),
-                s,
-            );
-            for k in 0..4 {
-                let y0 = r.y + 15.0 + k as f32 * (r.height - 28.0) / 3.0;
-                if let Ok(factory) = unsafe { t.GetFactory() }
-                    && let Ok(geo) = unsafe { factory.CreatePathGeometry() }
-                    && let Ok(sink) = unsafe { geo.Open() }
-                {
-                    let pt = |x: f32, y: f32| Vector2 { x: x * s, y: y * s };
-                    unsafe {
-                        sink.BeginFigure(pt(r.x + 3.0, y0 + 2.5), D2D1_FIGURE_BEGIN_HOLLOW);
-                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                            point1: pt(r.x + r.width * 0.35, y0 - 5.5),
-                            point2: pt(r.x + r.width * 0.65, y0 + 6.5),
-                            point3: pt(r.right() - 3.0, y0 - 1.5),
-                        });
-                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                        let _ = sink.Close();
-                    }
-                    if let Ok(b) = unsafe { t.CreateSolidColorBrush(&c_white(0.42 * en), None) } {
-                        unsafe { t.DrawGeometry(&geo, &b, 1.3 * s, None) };
-                    }
-                }
-            }
-        }
-        GlassFilterKind::Tint | GlassFilterKind::ScreenBright => {
-            // Optical color filter glass in slim black anodized holder frame
-            let gel = layer.color.channels();
-            fill_round_grad(
-                t,
-                r,
-                3.0,
-                (r.x, r.y),
-                (r.right(), r.bottom()),
-                &[
-                    (0.0, c_rgba([0x36, 0x3C, 0x44], 0.96 * en)),
-                    (1.0, c_rgba([0x14, 0x18, 0x1E], 0.96 * en)),
-                ],
-                Some((rim_col, rim_w)),
-                s,
-            );
-            let glass = DipRect::new(r.x + 2.5, r.y + 3.0, r.width - 5.0, r.height - 6.0);
-            let mid_stops = if layer.kind == GlassFilterKind::ScreenBright {
-                [
-                    (0.0, c_rgba(gel, 0.85 * en)),
-                    (0.55, c_rgba(gel, 0.55 * en)),
-                    (1.0, c_rgba([0x9A, 0xA0, 0xA8], 0.65 * en)),
-                ]
-            } else {
-                [
-                    (0.0, c_rgba(gel, 0.72 * en)),
-                    (0.5, c_rgba(gel, 0.45 * en)),
-                    (1.0, c_rgba(gel, 0.78 * en)),
-                ]
-            };
-            fill_round_grad(
-                t,
-                glass,
-                2.0,
-                (glass.x, glass.y),
-                (glass.right(), glass.bottom()),
-                &mid_stops,
-                None,
-                s,
-            );
-            draw_line(
-                t,
-                (glass.x + 2.0, glass.y + 6.0),
-                (glass.right() - 2.0, glass.bottom() - 12.0),
-                c_white(0.38 * en),
-                1.5,
-                s,
-            );
-        }
-        GlassFilterKind::FrostedBlur | GlassFilterKind::MistHaze => {
-            // Ground-glass opal diffuser plate in slim frame
-            fill_round_grad(
-                t,
-                r,
-                3.5,
-                (r.x, r.y),
-                (r.right(), r.bottom()),
-                &[
-                    (0.0, c_rgba([0xEE, 0xF4, 0xFA], 0.48 * en)),
-                    (0.5, c_rgba([0xC8, 0xD6, 0xE6], 0.30 * en)),
-                    (1.0, c_rgba([0xE4, 0xEC, 0xF6], 0.42 * en)),
-                ],
-                Some((rim_col, rim_w)),
-                s,
-            );
-            fill_round(
-                t,
-                DipRect::new(r.x + 3.0, r.y + 4.0, r.width - 6.0, r.height - 8.0),
-                2.0,
-                c_white(0.16 * en),
-                None,
-                s,
-            );
-        }
-        GlassFilterKind::MicroScratch => {
-            fill_round_grad(
-                t,
-                r,
-                3.0,
-                (r.x, r.y),
-                (r.right(), r.bottom()),
-                &[
-                    (0.0, c_rgba([0xB4, 0xCC, 0xE2], 0.28 * en)),
-                    (1.0, c_rgba([0x4C, 0x62, 0x7A], 0.22 * en)),
-                ],
-                Some((rim_col, rim_w)),
-                s,
-            );
-            draw_line(
-                t,
-                (r.x + 3.0, r.y + 14.0),
-                (r.right() - 3.0, r.y + 36.0),
-                c_white(0.60 * en),
-                0.9,
-                s,
-            );
-            draw_line(
-                t,
-                (r.x + 4.0, r.y + 48.0),
-                (r.right() - 4.0, r.y + 30.0),
-                c_white(0.48 * en),
-                0.85,
-                s,
-            );
-            draw_line(
-                t,
-                (r.x + 3.0, r.bottom() - 16.0),
-                (r.right() - 3.0, r.bottom() - 28.0),
-                c_white(0.42 * en),
-                0.8,
-                s,
-            );
-        }
-        GlassFilterKind::GlareHighlight => {
-            // Multi-coated optical flat with cyan/emerald AR sheen
-            fill_round_grad(
-                t,
-                r,
-                3.0,
-                (r.x, r.y),
-                (r.right(), r.bottom()),
-                &[
-                    (0.0, c_rgba([0xC8, 0xF5, 0xF0], 0.36 * en)),
-                    (0.5, c_rgba([0x64, 0xC8, 0xB8], 0.16 * en)),
-                    (1.0, c_rgba([0x96, 0xD2, 0xFF], 0.34 * en)),
-                ],
-                Some((rim_col, rim_w)),
-                s,
-            );
-            draw_line(
-                t,
-                (r.x + 3.0, r.y + 20.0),
-                (r.right() - 3.0, r.bottom() - 24.0),
-                c_white(0.76 * en),
-                3.2,
-                s,
-            );
-            draw_line(
-                t,
-                (r.x + 4.0, r.y + 12.0),
-                (r.right() - 4.0, r.bottom() - 32.0),
-                c_white(0.44 * en),
-                1.1,
-                s,
-            );
-        }
-        GlassFilterKind::Dimming => {
-            // Smoked ND optical filter glass
-            fill_round_grad(
-                t,
-                r,
-                3.0,
-                (r.x, r.y),
-                (r.right(), r.bottom()),
-                &[
-                    (0.0, c_rgba([0x28, 0x2C, 0x34], 0.88 * en)),
-                    (0.5, c_rgba([0x0A, 0x0C, 0x10], 0.90 * en)),
-                    (1.0, c_rgba([0x1E, 0x22, 0x2A], 0.88 * en)),
-                ],
-                Some((rim_col, rim_w)),
-                s,
-            );
-            draw_line(
-                t,
-                (r.x + 4.0, r.y + 12.0),
-                (r.right() - 4.0, r.bottom() - 14.0),
-                c_white(0.22 * en),
-                1.2,
-                s,
-            );
-        }
-        GlassFilterKind::ColorBalance => {
-            // Dichroic thin-film interference plate
-            fill_round_grad(
-                t,
-                r,
-                3.0,
-                (r.x, r.y),
-                (r.right(), r.bottom()),
-                &[
-                    (0.0, c_rgba([0xFF, 0x7A, 0x8A], 0.45 * en)),
-                    (0.5, c_rgba([0x68, 0xE6, 0x9C], 0.34 * en)),
-                    (1.0, c_rgba([0x5A, 0xB8, 0xFF], 0.48 * en)),
-                ],
-                Some((rim_col, rim_w)),
-                s,
-            );
-            draw_line(
-                t,
-                (r.x + 4.0, r.y + 10.0),
-                (r.right() - 4.0, r.bottom() - 16.0),
-                c_white(0.42 * en),
-                1.3,
-                s,
-            );
-        }
-        GlassFilterKind::ToneCurve => {
-            // Dark lab spectrometer glass plate with glowing Catmull-Rom curve
-            fill_round_grad(
-                t,
-                r,
-                3.2,
-                (r.x, r.y),
-                (r.right(), r.bottom()),
-                &[
-                    (0.0, c_rgba([0x24, 0x2A, 0x36], 0.94 * en)),
-                    (1.0, c_rgba([0x0C, 0x0F, 0x15], 0.96 * en)),
-                ],
-                Some((rim_col, rim_w)),
-                s,
-            );
-            let mut prev = (0.0_f32, 0.0_f32);
-            for k in 0..=12 {
-                let u = k as f32 / 12.0;
-                let v = eval_curve_cpu(u, &layer.curve_master);
-                let px = r.x + 4.0 + (r.width - 8.0) * u;
-                let py = r.bottom() - 12.0 - (r.height - 24.0) * v;
-                if k > 0 {
-                    draw_line(t, prev, (px, py), c_rgba(acc, 0.96 * en), 1.6, s);
-                }
-                prev = (px, py);
-            }
-        }
-        _ => {
-            // Cinema matte-box optical glass filter in slim frame
-            fill_round_grad(
-                t,
-                r,
-                3.2,
-                (r.x, r.y),
-                (r.right(), r.bottom()),
-                &[
-                    (0.0, c_rgba(acc, 0.56 * en)),
-                    (0.55, c_rgba(acc, 0.24 * en)),
-                    (1.0, c_rgba(acc, 0.52 * en)),
-                ],
-                Some((rim_col, rim_w)),
-                s,
-            );
-            draw_line(
-                t,
-                (r.x + 4.0, r.y + 9.0),
-                (r.right() - 4.0, r.bottom() - 16.0),
-                c_white(0.40 * en),
-                1.4,
-                s,
-            );
-        }
+    }
+
+    // 4. Optical glass lens face clipped strictly inside the recessed metal ring
+    let glass_rx = (rx - 2.7).max(5.0);
+    let glass_ry = (ry - 3.0).max(10.0);
+    let glass_ell = D2D1_ELLIPSE {
+        point: Vector2 {
+            x: front_cx * s,
+            y: cy * s,
+        },
+        radiusX: glass_rx * s,
+        radiusY: glass_ry * s,
+    };
+    if let Ok(factory) = unsafe { t.GetFactory() }
+        && let Ok(eg) = unsafe { factory.CreateEllipseGeometry(&glass_ell) }
+        && let Ok(mask) = eg.cast::<ID2D1Geometry>()
+        && let Some(_layer) = push_geometry_mask(t, &mask, bbox, 1.0)
+    {
+        draw_glass_face_interior(t, layer, front_cx, cy, glass_rx, glass_ry, en, s);
+        unsafe { t.PopLayer() };
+    }
+    // Fine inner meniscus rim glint
+    if let Ok(gb) = unsafe { t.CreateSolidColorBrush(&c_white(0.36 * en), None) } {
+        unsafe { t.DrawEllipse(&glass_ell, &gb, 0.75 * s, None) };
     }
 
     if !layer.enabled {
         draw_line(
             t,
-            (r.x + 3.0, r.y + 3.0),
-            (r.right() - 3.0, r.bottom() - 3.0),
-            c_rgba([0xFF, 0x5E, 0x5E], 0.72),
-            1.4,
+            (front_cx - rx * 0.7, cy - ry * 0.7),
+            (back_cx + rx * 0.5, cy + ry * 0.7),
+            c_rgba([0xFF, 0x5E, 0x5E], 0.80),
+            1.6,
             s,
         );
     }
@@ -2788,29 +3137,16 @@ pub fn draw_embedded_filter_axis(
             s,
         );
 
-        // Soft selection aura
-        if selected {
-            fill_round(
-                t,
-                DipRect::new(
-                    elem_rect.x - 4.0,
-                    elem_rect.y - 4.0,
-                    elem_rect.width + 8.0,
-                    elem_rect.height + 8.0,
-                ),
-                8.0,
-                c_rgba(acc, 0.12),
-                None,
-                s,
-            );
-        }
-
-        // Physical lens element
+        // Physical 3/4 circular metallic-barrel lens element
         draw_optical_element(t, layer, elem_rect, selected, hov, s);
 
-        // Subtle bright glint where optical beam intersects lens center
+        // Subtle bright glint where optical beam enters the curved glass lens face
         if layer.enabled {
-            draw_circle(t, cx, ray_y, 2.2, c_rgba([0xC8, 0xF5, 0xFF], 0.85), s);
+            let ry_hit = (elem_rect.height * 0.48).clamp(28.0, 42.0);
+            let rx_hit = (ry_hit * 0.45).clamp(13.0, 19.0);
+            let depth_hit = (rx_hit * 0.72).clamp(10.0, 14.5);
+            let front_cx = cx - depth_hit * 0.44;
+            draw_circle(t, front_cx, ray_y, 2.0, c_rgba([0xD4, 0xF8, 0xFF], 0.85), s);
         }
 
         // Order index badge above top-left & short label pill below
@@ -3384,19 +3720,19 @@ pub fn render_standalone_png(path: &std::path::Path) -> Result<(), String> {
     let mut mask = GlassFilterLayer::default_for(GlassFilterKind::ShapeMask);
     mask.mask_style = WindowCornerMask::Squircle;
     let bevel = GlassFilterLayer::default_for(GlassFilterKind::EdgeBevel);
+    let frost = GlassFilterLayer::default_for(GlassFilterKind::FrostedBlur);
+    let screen = GlassFilterLayer::default_for(GlassFilterKind::ScreenBright);
     let mut lens = GlassFilterLayer::default_for(GlassFilterKind::MacroLens);
     lens.param1 = 0.85;
-    let mut mosaic = GlassFilterLayer::default_for(GlassFilterKind::OpticalMosaic);
-    mosaic.intensity = 0.72;
-    let screen = GlassFilterLayer::default_for(GlassFilterKind::ScreenBright);
     let mut curve = GlassFilterLayer::default_for(GlassFilterKind::ToneCurve);
     curve.curve_master = [0.0, 0.17, 0.54, 0.85, 1.0];
     let look = GlassFilterLayer::default_for(GlassFilterKind::LookBlueHour);
-    settings.glass_filters.layers = vec![mask, bevel, lens, mosaic, screen, curve, look];
+    // Spans all 6 metallic barrel textures side by side.
+    settings.glass_filters.layers = vec![mask, bevel, frost, screen, lens, curve, look];
     settings.glass_filters.sanitize();
 
     let state = EmbeddedFilterAxisState {
-        selected_idx: Some(2),
+        selected_idx: Some(4),
         active_category: GlassFilterCategory::Volumetric,
         ..EmbeddedFilterAxisState::default()
     };

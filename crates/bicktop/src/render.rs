@@ -349,7 +349,6 @@ pub(crate) struct RenderModel<'a> {
     view_transition_old_opacity: f32,
     search_query: Cow<'a, str>,
     ime_composition: Cow<'a, str>,
-    import_mode: bool,
     expanded_tile_folder: Option<&'a str>,
     folder_child_drag: Option<&'a crate::app::ActiveFolderChildDrag>,
     start_tree_drag: Option<&'a crate::app::ActiveStartTreeDrag>,

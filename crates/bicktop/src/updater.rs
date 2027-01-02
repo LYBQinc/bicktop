@@ -32,11 +32,13 @@ pub const RELEASES_PAGE_URL: &str = "https://github.com/twojv/bicktop/releases/l
 const LATEST_RELEASE_API_URL: &str = "https://api.github.com/repos/twojv/bicktop/releases/latest";
 
 pub const BUILTIN_CHANGELOG: &str = "\
-v3.2.1 更新日志
+v4.0.0-beta.1 更新日志
 
-• 重构「弹性滑入」开始菜单动效：底部锚定、体积近似守恒的三段物理曲线（冲入拉伸 → 刹车压缩 → 回正微弹），DWM 合成器与 GPU 液态玻璃路径完全一致
-• 新增「流入（液态玻璃专属）」开始菜单进入动画：液体前沿带弯曲弯月面从底部涌上，波峰厚度与折射率随前进逐步累积并保持整体体积守恒（其余区域相应变薄），撞顶后波峰向后延伸抹平至静止；收起时平滑回落
-• 设置页「动效 → 开始菜单动画」新增「流入（液态玻璃专属）」，非液态玻璃材质下自动置灰提示并回退为滑入";
+• 光学滤镜轴工作室全面升级：升级为拟物 3/4 斜侧视金属圆框透镜（6 大合金与车削/竖纹/斜纹/波浪/刻度纹理），滤镜库改为离屏 D3D11 真实 HLSL 着色器 2:1 实景对比预览，限制上限 7 层与唯一滤镜规则
+• 滤镜光学效果修复：「滤色」改为 HSV 选择性色相去色（附 12 色色板与容差调节）；「光学马赛克」移除白色网格线并强化玻璃砖折射；「凹凸透镜」改为全菜单覆盖并支持调节光学中心 (X, Y)
+• 初次使用探索体验：引导向导选择「液态玻璃」时自动弹出光学滤镜轴探索窗，并可随时重开定制（修改实时生效并保留）
+• 极简背板与光效校准：亚克力/液态背板去分割线、自动隐藏应用列表滚动条，并按 Win10 参考校准 Fluent Reveal 边界光半径与衰减
+• 交互与稳定性修复：新增中部应用列表拖入磁贴栏固定；修复分组多列瀑布流拖动预览偏移、磁贴文件夹内子磁贴无法换位、设置界面的展开/收起点击被吞与侧栏短页无法点击、手动检查更新已是最新时弹窗必达（紧凑窗口）；精简画布右键菜单与静默固定模式";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
@@ -63,6 +65,7 @@ struct PendingChangelog {
 }
 
 static CHECK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static MANUAL_REQUESTED: AtomicBool = AtomicBool::new(false);
 static PENDING_RESULT: OnceLock<Mutex<Option<(bool, UpdateCheckOutcome)>>> = OnceLock::new();
 
 fn result_slot() -> &'static Mutex<Option<(bool, UpdateCheckOutcome)>> {
@@ -91,9 +94,94 @@ pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
 }
 
 #[must_use]
+fn parse_semver_with_prerelease(raw: &str) -> Option<((u32, u32, u32), Option<String>)> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split('+')
+        .next()?
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (core, pre) = match trimmed.split_once('-') {
+        Some((c, p)) => (
+            c.trim(),
+            Some(p.trim().to_owned()).filter(|s| !s.is_empty()),
+        ),
+        None => (trimmed, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let patch = match parts.next() {
+        Some(p) => p.parse::<u32>().ok()?,
+        None => 0,
+    };
+    Some(((major, minor, patch), pre))
+}
+
+fn cmp_prerelease(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(pa), Some(pb)) => {
+            let mut ia = pa.split('.');
+            let mut ib = pb.split('.');
+            loop {
+                match (ia.next(), ib.next()) {
+                    (None, None) => return Ordering::Equal,
+                    (None, Some(_)) => return Ordering::Less,
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some(xa), Some(xb)) => {
+                        if xa == xb {
+                            continue;
+                        }
+                        let ord = match (xa.parse::<u64>(), xb.parse::<u64>()) {
+                            (Ok(na), Ok(nb)) => na.cmp(&nb),
+                            (Ok(_), Err(_)) => Ordering::Less,
+                            (Err(_), Ok(_)) => Ordering::Greater,
+                            (Err(_), Err(_)) => xa.cmp(xb),
+                        };
+                        if ord != Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[must_use]
+pub fn is_same_version(a: &str, b: &str) -> bool {
+    matches!(
+        (
+            parse_semver_with_prerelease(a),
+            parse_semver_with_prerelease(b),
+        ),
+        (Some(va), Some(vb)) if va == vb
+    )
+}
+
+#[must_use]
 pub fn is_newer_version(candidate: &str, current: &str) -> bool {
-    match (parse_semver(candidate), parse_semver(current)) {
-        (Some(cand), Some(cur)) => cand > cur,
+    match (
+        parse_semver_with_prerelease(candidate),
+        parse_semver_with_prerelease(current),
+    ) {
+        (Some((cand_core, cand_pre)), Some((cur_core, cur_pre))) => {
+            match cand_core.cmp(&cur_core) {
+                std::cmp::Ordering::Greater => true,
+                std::cmp::Ordering::Less => false,
+                std::cmp::Ordering::Equal => {
+                    cmp_prerelease(cand_pre.as_deref(), cur_pre.as_deref())
+                        == std::cmp::Ordering::Greater
+                }
+            }
+        }
         _ => false,
     }
 }
@@ -208,6 +296,9 @@ pub fn parse_github_release_json(json: &str) -> Result<ReleaseInfo, String> {
 }
 
 pub fn start_check_async(parent_hwnd: HWND, manual: bool) {
+    if manual {
+        MANUAL_REQUESTED.store(true, Ordering::Release);
+    }
     if CHECK_IN_FLIGHT.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -229,8 +320,12 @@ pub fn start_check_async(parent_hwnd: HWND, manual: bool) {
                 }
                 Err(err) => UpdateCheckOutcome::Failed(err),
             };
+            let is_manual = manual || MANUAL_REQUESTED.swap(false, Ordering::AcqRel);
+            if manual {
+                MANUAL_REQUESTED.store(false, Ordering::Release);
+            }
             if let Ok(mut guard) = result_slot().lock() {
-                *guard = Some((manual, outcome));
+                *guard = Some((is_manual, outcome));
             }
             CHECK_IN_FLIGHT.store(false, Ordering::Release);
             if notify != 0 {
@@ -574,6 +669,12 @@ mod tests {
         assert!(is_newer_version("3.10.0", "3.9.9"));
         assert!(!is_newer_version("3.2.0", "v3.2.0"));
         assert!(!is_newer_version("3.1.9", "3.2.0"));
+        assert!(is_newer_version("4.0.0-alpha.1", "3.2.1"));
+        assert!(is_newer_version("4.0.0-alpha.2", "4.0.0-alpha.1"));
+        assert!(is_newer_version("4.0.0-beta.1", "4.0.0-alpha.9"));
+        assert!(is_newer_version("4.0.0", "4.0.0-alpha.1"));
+        assert!(!is_newer_version("4.0.0-alpha.1", "4.0.0"));
+        assert!(!is_newer_version("4.0.0-alpha.1", "4.0.0-alpha.1"));
     }
 
     #[test]
@@ -629,5 +730,18 @@ mod tests {
         s.show_changelog_after_update = true;
         s.last_seen_version = CURRENT_VERSION.to_owned();
         assert!(!should_show_post_update_whats_new(&s));
+    }
+
+    #[test]
+    fn same_version_and_manual_promotion_flag_work() {
+        assert!(is_same_version("v4.0.0-alpha.1", "4.0.0-alpha.1"));
+        assert!(!is_same_version("4.0.0-alpha.1", "4.0.0"));
+        assert!(!is_same_version("3.9.0", "4.0.0"));
+
+        MANUAL_REQUESTED.store(false, Ordering::Release);
+        MANUAL_REQUESTED.store(true, Ordering::Release);
+        let promoted = false || MANUAL_REQUESTED.swap(false, Ordering::AcqRel);
+        assert!(promoted);
+        assert!(!MANUAL_REQUESTED.load(Ordering::Acquire));
     }
 }

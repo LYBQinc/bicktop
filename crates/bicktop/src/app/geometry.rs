@@ -228,6 +228,7 @@ impl UiGeometry {
             NavPanel::Closed => None,
             NavPanel::Search => Some(self.search_panel),
             NavPanel::Power => Some(self.power_panel),
+            NavPanel::Account => Some(self.account_panel),
         }
     }
 
@@ -276,7 +277,7 @@ impl UiGeometry {
         let padding = self.nav_panel_padding();
         let top = match panel {
             NavPanel::Search => bounds.top.saturating_add(padding),
-            NavPanel::Power => bounds.top,
+            NavPanel::Power | NavPanel::Account => bounds.top,
             NavPanel::Closed => return None,
         };
         let bottom = match panel {
@@ -284,7 +285,7 @@ impl UiGeometry {
                 let input = self.nav_search_input_row();
                 input.top.saturating_sub(self.nav_row_gap()).max(top)
             }
-            NavPanel::Power => bounds.bottom.max(top),
+            NavPanel::Power | NavPanel::Account => bounds.bottom.max(top),
             NavPanel::Closed => return None,
         };
         Some(windows::Win32::Foundation::RECT {
@@ -310,7 +311,7 @@ impl UiGeometry {
     pub fn nav_panel_row_height(&self, panel: NavPanel) -> i32 {
         match panel {
             NavPanel::Search => (NAV_SEARCH_RESULT_ROW_DIP * self.scale).round().max(1.0) as i32,
-            NavPanel::Power => self.nav_power_row_height(),
+            NavPanel::Power | NavPanel::Account => self.nav_power_row_height(),
             NavPanel::Closed => 0,
         }
     }
@@ -360,7 +361,11 @@ impl UiGeometry {
 
     #[must_use]
     pub fn nav_consumes_pointer(&self, x: i32, y: i32, panel: NavPanel) -> bool {
-        self.nav_rail_contains(x, y) || (panel.is_open() && self.nav_panel_contains(panel, x, y))
+        self.nav_rail_contains(x, y)
+            || (panel.is_open() && self.nav_panel_contains(panel, x, y))
+            || self
+                .start_app_tree_bounds
+                .is_some_and(|r| point_in_rect(&r, x, y))
     }
 }
 
@@ -417,7 +422,37 @@ pub fn compute_geometry_with_gaps(
     tile_gap_dip: f32,
     group_gap_dip: f32,
     work_area: (i32, i32),
+    run_mode: RunMode,
+) -> UiGeometry {
+    compute_geometry_full(
+        size,
+        scale,
+        group_units,
+        tile_scale,
+        tile_gap_dip,
+        group_gap_dip,
+        work_area,
+        run_mode,
+        &bicktop_core::LeftRailConfig::default(),
+        0.0,
+        ViewMode::Tiles,
+    )
+}
+
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn compute_geometry_full(
+    size: (i32, i32),
+    scale: f32,
+    group_units: u16,
+    tile_scale: f32,
+    tile_gap_dip: f32,
+    group_gap_dip: f32,
+    work_area: (i32, i32),
     _run_mode: RunMode,
+    left_rail_cfg: &bicktop_core::LeftRailConfig,
+    rail_expand_progress: f32,
+    view_mode: ViewMode,
 ) -> UiGeometry {
     let tile_gap_dip = tile_gap_dip.clamp(0.0, 16.0);
     let group_gap_dip = group_gap_dip.clamp(12.0, 64.0);
@@ -435,18 +470,30 @@ pub fn compute_geometry_with_gaps(
     let height = height.max(1);
     let left_right = width as f32;
 
-    let rail_layout = RailLayout::compute(width, height, scale);
+    let expand_t = rail_expand_progress.clamp(0.0, 1.0);
+    let rail_width_dip =
+        NAV_RAIL_WIDTH_DIP + (NAV_RAIL_EXPANDED_WIDTH_DIP - NAV_RAIL_WIDTH_DIP) * expand_t;
+    let rail_layout =
+        RailLayout::compute_with_config(width, height, scale, left_rail_cfg, rail_width_dip);
     let rail = rail_layout.bounds;
-    let rail_width = rail.right;
+    let collapsed_rail_right = rail_layout.collapsed_bounds.right.min(width);
     let power_button = rail_layout.item_rect(RailItem::Power);
+    let account_button = rail_layout.item_rect(RailItem::Account);
 
-    let panel_left = rail_width.min(width);
-    let _panel_right = |width_dip: f32| {
-        panel_left
-            .saturating_add((width_dip * scale).round().max(1.0) as i32)
-            .min(width)
-            .max(panel_left)
-    };
+    let show_tree = left_rail_cfg.show_start_app_list
+        && view_mode == ViewMode::Tiles
+        && width >= (720.0 * scale).round() as i32;
+    let start_app_tree_bounds = show_tree.then(|| {
+        let tree_w = (START_APP_TREE_WIDTH_DIP * scale).round().max(1.0) as i32;
+        windows::Win32::Foundation::RECT {
+            left: collapsed_rail_right,
+            top: 0,
+            right: collapsed_rail_right.saturating_add(tree_w).min(width),
+            bottom: height,
+        }
+    });
+
+    let panel_left = collapsed_rail_right;
     let work_bottom = work_area_bottom.clamp(0, height);
     let search_width_px = (crate::ui::system_search_layout::SYS_SEARCH_PANEL_WIDTH_DIP * scale)
         .round()
@@ -466,18 +513,21 @@ pub fn compute_geometry_with_gaps(
         right: search_right,
         bottom: work_bottom,
     };
-    let power_menu = PowerMenuGeometry::new(panel_left, width, power_button, scale);
-    debug_assert!(power_menu.is_above_button());
+    let power_menu = crate::ui::power_menu::power_menu_geometry(width, power_button, scale);
     let power_panel = power_menu.panel;
+    let account_menu = crate::ui::power_menu::account_menu_geometry(width, account_button, scale);
+    let account_panel = account_menu.panel;
     let list_bounds = windows::Win32::Foundation::RECT {
-        left: panel_left,
+        left: collapsed_rail_right,
         top: 0,
-        right: left_right.round().clamp(panel_left as f32, width as f32) as i32,
+        right: left_right
+            .round()
+            .clamp(collapsed_rail_right as f32, width as f32) as i32,
         bottom: height,
     };
 
     let canvas_padding = TILE_CANVAS_SIDE_PADDING_DIP * scale;
-    let viewport_left = rail_width as f32;
+    let viewport_left = start_app_tree_bounds.map_or(collapsed_rail_right, |r| r.right) as f32;
     let grid_top = (TILE_CANVAS_TOP_PADDING_DIP * scale).round();
     let grid_bottom =
         (height as f32 - (TILE_CANVAS_BOTTOM_PADDING_DIP * scale).round()).max(grid_top + 1.0);
@@ -512,10 +562,14 @@ pub fn compute_geometry_with_gaps(
         },
         rail_layout,
         rail,
+        start_app_tree_bounds,
         power_button,
+        account_button,
         search_panel,
         power_menu,
         power_panel,
+        account_menu,
+        account_panel,
         list_bounds,
         work_area_bottom: work_bottom,
         work_area_height: work_area_height.max(0),

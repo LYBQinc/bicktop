@@ -85,8 +85,8 @@ impl App {
             launch_mode_override: run_mode_override,
             bottom_mode,
             desktop: DesktopRuntime::new(),
-            pointer_x: 0,
-            pointer_y: 0,
+            pointer_x: -10_000,
+            pointer_y: -10_000,
             scroll_dip: 0.0,
             dragging_canvas_scrollbar: None,
             scale: 1.0,
@@ -196,6 +196,26 @@ impl App {
             power_selection: 0,
             hovered_power_row: None,
             pressed_power_row: None,
+            account_selection: 0,
+            hovered_account_row: None,
+            pressed_account_row: None,
+            rail_hover_dwell_ms: 0,
+            rail_expand_progress: 0.0,
+            rail_expanded_target: false,
+            start_app_tree: Vec::new(),
+            start_tree_expanded_folders: HashSet::new(),
+            start_tree_scroll_dip: 0.0,
+            start_tree_scroll_target_dip: 0.0,
+            hovered_start_tree_row: None,
+            pressed_start_tree_row: None,
+            start_tree_hovered: false,
+            start_tree_scrollbar_opacity: 0.0,
+            start_tree_hover_visual_row: None,
+            start_tree_hover_elapsed_ms: 0,
+            start_tree_hover_outgoing_row: None,
+            start_tree_hover_outgoing_elapsed_ms: 0,
+            start_tree_hover_outgoing_start_opacity: 0.0,
+            start_tree_service: crate::start_app_tree::StartAppTreeService::new(),
             list_model,
             installed_apps: Vec::new(),
             list_sort_open: false,
@@ -218,6 +238,10 @@ impl App {
             ime_composition: String::new(),
             import_mode: false,
             expanded_tile_folder: None,
+            pressed_folder_child: None,
+            active_folder_child_drag: None,
+            pressed_start_tree_drag: None,
+            active_start_tree_drag: None,
             tile_folder_expand_elapsed_ms: 0,
             tile_folder_expand_duration_ms: 0,
             pending_high_surrogate: None,
@@ -236,6 +260,7 @@ impl App {
         self.icons.set_hwnd(hwnd);
         self.folder_service.set_hwnd(hwnd);
         self.search_service.start(hwnd);
+        self.start_tree_service.start(hwnd);
         // SAFETY: hwnd is the live window receiving WM_CREATE on this UI thread.
         let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
         self.scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };

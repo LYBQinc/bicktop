@@ -181,6 +181,10 @@ fn finish(state: &mut State) {
         let _ = unsafe { KillTimer(Some(state.hwnd), TIMER_DEMO_ANIM) };
         state.timer_active = false;
     }
+    if state.settings.background_effect == BackgroundEffect::Liquid {
+        super::filter_axis_popup::sync_latest_glass_filters(&mut state.settings);
+    }
+    super::filter_axis_popup::close_all();
     state.settings.onboarding_completed = true;
     state.settings.last_seen_version = crate::updater::CURRENT_VERSION.to_owned();
     state.settings.sanitize();
@@ -265,21 +269,74 @@ unsafe extern "system" fn wnd_proc(
                                     state.settings.background_effect
                                 };
                             state.settings.apply_material_preset(next);
+                            if next != BackgroundEffect::Liquid {
+                                super::filter_axis_popup::close_all();
+                            }
                         } else if hit((320.0, 98.0, 272.0, 188.0), x, y) {
                             state.settings.run_mode = RunMode::Desktop;
                             state
                                 .settings
                                 .apply_material_preset(BackgroundEffect::Custom);
+                            super::filter_axis_popup::close_all();
                         } else if state.settings.run_mode == RunMode::Start {
                             let choices = [
                                 BackgroundEffect::Acrylic,
                                 BackgroundEffect::Liquid,
                                 BackgroundEffect::Custom,
                             ];
+                            let mut opened_explorer = false;
                             for (i, eff) in choices.into_iter().enumerate() {
                                 if hit((28.0 + i as f32 * 194.0, 330.0, 176.0, 118.0), x, y) {
-                                    state.settings.apply_material_preset(eff);
+                                    if eff == BackgroundEffect::Liquid {
+                                        if state.settings.background_effect
+                                            != BackgroundEffect::Liquid
+                                        {
+                                            state
+                                                .settings
+                                                .apply_material_preset(BackgroundEffect::Liquid);
+                                        } else {
+                                            super::filter_axis_popup::sync_latest_glass_filters(
+                                                &mut state.settings,
+                                            );
+                                        }
+                                        state.settings.sanitize();
+                                        let _ = state.store.save(&state.settings);
+                                        if !state.parent.0.is_null() {
+                                            unsafe {
+                                                let _ = PostMessageW(
+                                                    Some(state.parent),
+                                                    crate::window::WM_APP_SETTINGS_CHANGED,
+                                                    WPARAM(0),
+                                                    LPARAM(0),
+                                                );
+                                            }
+                                        }
+                                        let _ = super::filter_axis_popup::open(
+                                            state.hwnd,
+                                            state.parent,
+                                            state.settings.clone(),
+                                            state.store.clone(),
+                                        );
+                                        opened_explorer = true;
+                                    } else {
+                                        state.settings.apply_material_preset(eff);
+                                        super::filter_axis_popup::close_all();
+                                    }
                                 }
+                            }
+                            if !opened_explorer
+                                && state.settings.background_effect == BackgroundEffect::Liquid
+                                && hit((28.0, 464.0, 224.0, 32.0), x, y)
+                            {
+                                super::filter_axis_popup::sync_latest_glass_filters(
+                                    &mut state.settings,
+                                );
+                                let _ = super::filter_axis_popup::open(
+                                    state.hwnd,
+                                    state.parent,
+                                    state.settings.clone(),
+                                    state.store.clone(),
+                                );
                             }
                         }
                     }
@@ -326,6 +383,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            super::filter_axis_popup::close_all();
             if state.timer_active {
                 let _ = unsafe { KillTimer(Some(hwnd), TIMER_DEMO_ANIM) };
                 state.timer_active = false;
@@ -599,13 +657,37 @@ fn paint(state: &mut State) -> Result<(), String> {
                         rgba(255, 255, 255, 0.72),
                     );
                 }
-                draw_text(
-                    "提示：之后随时可在「设置 → 主题」切换材质；若觉得卡顿，可随时切回「亚克力」。",
-                    (28.0, 464.0, 564.0, 28.0),
-                    12.0,
-                    WEIGHT_NORMAL,
-                    rgba(255, 255, 255, 0.60),
-                );
+                if state.settings.background_effect == BackgroundEffect::Liquid {
+                    let explore_btn = (28.0, 464.0, 224.0, 32.0);
+                    draw_round(
+                        explore_btn,
+                        5.0,
+                        accent_rgba(accent_rgb, 0.22),
+                        Some(accent),
+                    );
+                    draw_btn_label(
+                        "打开光学滤镜轴探索与定制...",
+                        explore_btn,
+                        12.2,
+                        WEIGHT_SEMI_BOLD,
+                        rgba(255, 255, 255, 0.96),
+                    );
+                    draw_text(
+                        "提示：选择「液态玻璃」已弹出光学滤镜轴探索窗；之后随时可在「设置 → 主题」切换材质。",
+                        (28.0, 506.0, 564.0, 28.0),
+                        12.0,
+                        WEIGHT_NORMAL,
+                        rgba(255, 255, 255, 0.60),
+                    );
+                } else {
+                    draw_text(
+                        "提示：之后随时可在「设置 → 主题」切换材质；若觉得卡顿，可随时切回「亚克力」。",
+                        (28.0, 464.0, 564.0, 28.0),
+                        12.0,
+                        WEIGHT_NORMAL,
+                        rgba(255, 255, 255, 0.60),
+                    );
+                }
             } else {
                 draw_round(
                     (28.0, 314.0, 564.0, 86.0),

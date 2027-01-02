@@ -69,7 +69,16 @@ fn eight_settings_pages_never_overlap_across_sizes_and_dpis() {
 }
 
 fn backdrop(settings: Settings) -> SettingsLayout {
-    SettingsLayout::new_with_settings(SettingsPage::Theme, 1280, 900, 1.0, 0.0, &settings)
+    SettingsLayout::new_with_state(
+        SettingsPage::Theme,
+        1280,
+        900,
+        1.0,
+        0.0,
+        &settings,
+        "",
+        u64::MAX,
+    )
 }
 
 #[test]
@@ -109,7 +118,7 @@ fn desktop_exposes_only_custom_background_parameters() {
     assert!(layout.control(SettingsControlId::BlurSlider).is_none());
     assert!(
         layout
-            .control(SettingsControlId::RefractionSlider)
+            .control(SettingsControlId::FilterAxisStudio)
             .is_none()
     );
 }
@@ -148,7 +157,7 @@ fn start_materials_expose_only_their_documented_secondary_parameters() {
     assert!(custom.control(SettingsControlId::BlurSlider).is_none());
     assert!(
         custom
-            .control(SettingsControlId::RefractionSlider)
+            .control(SettingsControlId::FilterAxisStudio)
             .is_none()
     );
 
@@ -171,7 +180,7 @@ fn start_materials_expose_only_their_documented_secondary_parameters() {
     assert!(acrylic.control(SettingsControlId::TintSwatch(0)).is_some());
     assert!(
         acrylic
-            .control(SettingsControlId::RefractionSlider)
+            .control(SettingsControlId::FilterAxisStudio)
             .is_none()
     );
 
@@ -193,12 +202,7 @@ fn start_materials_expose_only_their_documented_secondary_parameters() {
     assert!(liquid.control(SettingsControlId::BlurSlider).is_none());
     assert!(
         liquid
-            .control(SettingsControlId::TintOpacitySlider)
-            .is_some()
-    );
-    assert!(
-        liquid
-            .control(SettingsControlId::RefractionSlider)
+            .control(SettingsControlId::FilterAxisStudio)
             .is_some()
     );
 }
@@ -225,13 +229,15 @@ fn cross_page_settings_search_matches_chinese_english_and_initials() {
     assert!(!search_settings("portable").is_empty());
     assert!(!search_settings("ct").is_empty());
     assert!(search_settings("   ").is_empty());
-    let list = SettingsLayout::new_with_settings(
+    let list = SettingsLayout::new_with_state(
         SettingsPage::ConfigAndSync,
         920,
         640,
         1.0,
         0.0,
         &Settings::default(),
+        "",
+        u64::MAX,
     );
     assert!(
         list.control(SettingsControlId::ConfigStorage(
@@ -296,16 +302,67 @@ fn liquid_tile_glass_pages_have_unique_control_ids() {
         ..Settings::default()
     };
     for page in SettingsPage::ALL {
-        let layout = SettingsLayout::new_with_state(page, 1280, 900, 1.0, 0.0, &settings, "", 0);
-        assert_no_overlap(&layout);
-        for (i, control) in layout.controls.iter().enumerate() {
-            for other in layout.controls.iter().skip(i + 1) {
-                assert_ne!(
-                    control.id, other.id,
-                    "duplicate control {:?} on page {:?}",
-                    control.id, page
-                );
+        for expanded in [0_u64, u64::MAX] {
+            let layout =
+                SettingsLayout::new_with_state(page, 1280, 900, 1.0, 0.0, &settings, "", expanded);
+            assert_no_overlap(&layout);
+            for (i, control) in layout.controls.iter().enumerate() {
+                for other in layout.controls.iter().skip(i + 1) {
+                    assert_ne!(
+                        control.id, other.id,
+                        "duplicate control {:?} on page {:?} (expanded={expanded})",
+                        control.id, page
+                    );
+                }
             }
         }
+    }
+}
+
+#[test]
+fn sidebar_nav_and_bottom_buttons_stay_clickable_on_short_collapsed_list_page() {
+    let settings = Settings::default();
+    let layout = SettingsLayout::new_with_state(
+        SettingsPage::ListView,
+        920,
+        640,
+        1.0,
+        0.0,
+        &settings,
+        "",
+        0,
+    );
+    assert!(
+        layout.content_height_dip < 300.0,
+        "collapsed ListView should be short enough to catch the old y > content_height bug"
+    );
+    for page in SettingsPage::ALL {
+        let rect = layout
+            .control(SettingsControlId::Nav(page))
+            .expect("nav rect");
+        let cx = (rect.x + rect.width * 0.5).round() as i32;
+        let cy = (rect.y + rect.height * 0.5).round() as i32;
+        assert_eq!(
+            layout.control_at_px(cx, cy),
+            Some(SettingsControlId::Nav(page)),
+            "sidebar item {:?} must remain clickable on short collapsed ListView",
+            page
+        );
+    }
+    for id in [
+        SettingsControlId::SidebarCheckUpdates,
+        SettingsControlId::SidebarOnboarding,
+        SettingsControlId::ToggleTrayIcon,
+        SettingsControlId::Exit,
+    ] {
+        let rect = layout.control(id).expect("bottom sidebar button rect");
+        let cx = (rect.x + rect.width * 0.5).round() as i32;
+        let cy = (rect.y + rect.height * 0.5).round() as i32;
+        assert_eq!(
+            layout.control_at_px(cx, cy),
+            Some(id),
+            "bottom sidebar button {:?} must remain clickable on short collapsed ListView",
+            id
+        );
     }
 }

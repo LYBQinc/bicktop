@@ -698,8 +698,9 @@ impl<'a> RenderModel<'a> {
             view_transition_old_opacity: app.view_transition_old_opacity,
             search_query: Cow::Borrowed(app.search_input.query()),
             ime_composition: Cow::Borrowed(&app.ime_composition),
-            import_mode: app.import_mode,
             expanded_tile_folder: app.expanded_tile_folder.as_deref(),
+            folder_child_drag: app.active_folder_child_drag.as_ref(),
+            start_tree_drag: app.active_start_tree_drag.as_ref(),
             tile_folder_expand_progress: if app.tile_folder_expand_duration_ms == 0 {
                 1.0
             } else {
@@ -729,6 +730,28 @@ impl<'a> RenderModel<'a> {
             power_selection: app.power_selection,
             hovered_power_row: app.hovered_power_row,
             pressed_power_row: app.pressed_power_row,
+            account_selection: app.account_selection,
+            hovered_account_row: app.hovered_account_row,
+            pressed_account_row: app.pressed_account_row,
+            rail_expand_progress: app.rail_expand_progress,
+            start_app_tree: &app.start_app_tree,
+            start_tree_expanded_folders: &app.start_tree_expanded_folders,
+            start_tree_scroll_dip: app.start_tree_scroll_dip,
+            pressed_start_tree_row: app.pressed_start_tree_row,
+            start_tree_scrollbar_opacity: app.start_tree_scrollbar_opacity,
+            start_tree_hover_visual_row: app.start_tree_hover_visual_row,
+            start_tree_hover_progress: bicktop_core::hover_reveal_progress(
+                app.start_tree_hover_elapsed_ms,
+                app.scaled_animation_duration(bicktop_core::tile_ui::HOVER_REVEAL_MS),
+            ),
+            start_tree_hover_outgoing_row: app.start_tree_hover_outgoing_row,
+            start_tree_hover_outgoing_opacity: app.start_tree_hover_outgoing_start_opacity
+                * (1.0
+                    - bicktop_core::hover_reveal_progress(
+                        app.start_tree_hover_outgoing_elapsed_ms,
+                        app.scaled_animation_duration(bicktop_core::tile_ui::HOVER_REVEAL_MS),
+                    )),
+            user_display_name: crate::power::current_user_display_name(),
             list_model: Cow::Borrowed(&app.list_model),
             installed_apps: &app.installed_apps,
             list_scroll_dip: app.list_scroll_dip,

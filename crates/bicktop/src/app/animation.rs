@@ -19,9 +19,13 @@ impl App {
         };
         self.animation_kind = kind;
         self.last_raw_clock_update = Some(Instant::now());
-        let scale = self
-            .settings
-            .animation_time_scale(self.system_animations_enabled);
+        let scale = if matches!(kind, AnimationKind::StartOpen | AnimationKind::StartClose) {
+            self.settings
+                .start_motion_time_scale(self.system_animations_enabled)
+        } else {
+            self.settings
+                .animation_time_scale(self.system_animations_enabled)
+        };
         if scale <= 0.0 {
             self.animation_duration_ms = duration_ms.max(1);
             self.animation_elapsed_ms = self.animation_duration_ms;
@@ -52,12 +56,36 @@ impl App {
         }
     }
 
+    #[must_use]
+    pub fn scaled_view_switch_duration(&self, duration_ms: u32) -> u32 {
+        let scale = self
+            .settings
+            .view_switch_time_scale(self.system_animations_enabled);
+        if scale <= 0.0 {
+            0
+        } else {
+            ((duration_ms as f32) / scale).round().max(1.0) as u32
+        }
+    }
+
+    #[must_use]
+    pub fn scaled_ui_duration(&self, duration_ms: u32) -> u32 {
+        let scale = self
+            .settings
+            .ui_motion_time_scale(self.system_animations_enabled);
+        if scale <= 0.0 {
+            0
+        } else {
+            ((duration_ms as f32) / scale).round().max(1.0) as u32
+        }
+    }
+
     /// Advances timelines from the wall-clock time between timer dispatches.
     /// The full elapsed duration feeds live tiles and scrollbar idle clocks,
     /// while visual transitions cap long stalls to keep catch-up frames sane.
     pub fn advance_animation_at(&mut self, now: Instant) -> bool {
         let (raw_dt_secs, raw_delta_ms) = self.consume_raw_clock_secs(now);
-        let changed = self.advance_animation_timelines_f64(raw_dt_secs, raw_delta_ms);
+        let changed = self.advance_animation_timelines_inner(raw_dt_secs, raw_delta_ms, Some(now));
         changed | self.advance_context_menu_hover(now) | self.advance_status_toast(now)
     }
 
@@ -110,10 +138,11 @@ impl App {
         }
     }
 
-    pub(super) fn advance_animation_timelines_f64(
+    pub(super) fn advance_animation_timelines_inner(
         &mut self,
         raw_dt_secs: f64,
         raw_delta_ms: u32,
+        press_now: Option<Instant>,
     ) -> bool {
         let delta_ms = raw_delta_ms.min(250);
         let dt_secs = raw_dt_secs.clamp(0.0, 0.25);
@@ -159,7 +188,17 @@ impl App {
         }
 
         if self.tile_reveal.is_active() {
-            self.tile_reveal.advance(delta_ms);
+            let reveal_scale = self
+                .settings
+                .tile_reveal_time_scale(self.system_animations_enabled);
+            let step_ms = if reveal_scale <= 0.0 {
+                delta_ms
+            } else {
+                ((delta_ms as f32) * (reveal_scale / self.animation_scale().max(0.001)))
+                    .round()
+                    .max(1.0) as u32
+            };
+            self.tile_reveal.advance(step_ms);
             changed = true;
         }
 
@@ -278,17 +317,58 @@ impl App {
 
         let root_press = self.pressed.is_some();
         if let Some(press) = self.pressed.as_mut() {
-            press.elapsed_ms = press
-                .elapsed_ms
-                .saturating_add(delta_ms)
-                .min(bicktop_core::tile_ui::DRAG_LONG_PRESS_MS);
+            press.elapsed_ms = match press_now {
+                Some(now) => now
+                    .saturating_duration_since(press.pressed_at)
+                    .as_millis()
+                    .min(u128::from(bicktop_core::tile_ui::DRAG_LONG_PRESS_MS))
+                    as u32,
+                None => press
+                    .elapsed_ms
+                    .saturating_add(delta_ms)
+                    .min(bicktop_core::tile_ui::DRAG_LONG_PRESS_MS),
+            };
         }
+        let drag_threshold_sq = {
+            let t = bicktop_core::tile_ui::DRAG_START_DISTANCE_DIP * self.geometry().scale.max(0.1);
+            t * t
+        };
         if root_press
-            && self
-                .pressed
-                .as_ref()
-                .is_some_and(|press| press.elapsed_ms >= bicktop_core::tile_ui::DRAG_LONG_PRESS_MS)
+            && self.pressed.as_ref().is_some_and(|press| {
+                let dx = (self.pointer_x - press.start_x) as f32;
+                let dy = (self.pointer_y - press.start_y) as f32;
+                press.elapsed_ms >= bicktop_core::tile_ui::DRAG_LONG_PRESS_MS
+                    || (press.elapsed_ms >= TILE_DRAG_HOLD_MS
+                        && dx * dx + dy * dy > drag_threshold_sq)
+            })
             && self.begin_tile_drag_from_press()
+        {
+            changed = true;
+        }
+
+        let folder_child_press = self.pressed_folder_child.is_some();
+        if let Some(press) = self.pressed_folder_child.as_mut() {
+            press.elapsed_ms = match press_now {
+                Some(now) => now
+                    .saturating_duration_since(press.pressed_at)
+                    .as_millis()
+                    .min(u128::from(bicktop_core::tile_ui::DRAG_LONG_PRESS_MS))
+                    as u32,
+                None => press
+                    .elapsed_ms
+                    .saturating_add(delta_ms)
+                    .min(bicktop_core::tile_ui::DRAG_LONG_PRESS_MS),
+            };
+        }
+        if folder_child_press
+            && self.pressed_folder_child.as_ref().is_some_and(|press| {
+                let dx = (self.pointer_x - press.start_x) as f32;
+                let dy = (self.pointer_y - press.start_y) as f32;
+                press.elapsed_ms >= bicktop_core::tile_ui::DRAG_LONG_PRESS_MS
+                    || (press.elapsed_ms >= TILE_DRAG_HOLD_MS
+                        && dx * dx + dy * dy > drag_threshold_sq)
+            })
+            && self.begin_folder_child_drag_from_press()
         {
             changed = true;
         }
@@ -439,6 +519,128 @@ impl App {
             changed = true;
         }
         if self.advance_search_panel_height(delta_ms) {
+            changed = true;
+        }
+        // Hover-expand left rail dwell (180 ms) & smooth expansion animation (160 ms).
+        let in_collapsed_rail = self
+            .geometry()
+            .rail_layout
+            .collapsed_contains(self.pointer_x, self.pointer_y);
+        let in_expanded_rail = self
+            .geometry()
+            .rail_layout
+            .contains(self.pointer_x, self.pointer_y);
+        let flyout_open = matches!(self.nav_panel, NavPanel::Power | NavPanel::Account);
+        let drag_active = self.active_tile_drag.is_some()
+            || self.active_group_drag.is_some()
+            || self.context_menu.is_some();
+        if !drag_active && (in_collapsed_rail || flyout_open) {
+            if !self.rail_expanded_target {
+                if self.rail_expand_progress > 0.05 || flyout_open {
+                    self.rail_expanded_target = true;
+                    changed = true;
+                } else {
+                    self.rail_hover_dwell_ms = self.rail_hover_dwell_ms.saturating_add(delta_ms);
+                    if self.rail_hover_dwell_ms >= 180 {
+                        self.rail_expanded_target = true;
+                    }
+                    changed = true;
+                }
+            }
+        } else if !drag_active && self.rail_expand_progress > 0.05 && in_expanded_rail {
+            self.rail_expanded_target = true;
+        } else {
+            self.rail_hover_dwell_ms = 0;
+            self.rail_expanded_target = false;
+        }
+        let target_expand = if self.rail_expanded_target {
+            1.0_f32
+        } else {
+            0.0_f32
+        };
+        if (self.rail_expand_progress - target_expand).abs() > 0.001 {
+            let expand_dur = self.scaled_ui_duration(160);
+            if expand_dur == 0 {
+                self.rail_expand_progress = target_expand;
+            } else {
+                let step = dt_ms_f32 / expand_dur as f32;
+                if target_expand > self.rail_expand_progress {
+                    self.rail_expand_progress = (self.rail_expand_progress + step).min(1.0);
+                } else {
+                    self.rail_expand_progress = (self.rail_expand_progress - step).max(0.0);
+                }
+            }
+            changed = true;
+        }
+        // Smooth scroll for docked Start app tree.
+        let tree_max = self.start_tree_max_scroll_dip();
+        let (next_tree, target_tree, tree_changed) = Self::step_scroll_axis(
+            self.start_tree_scroll_dip,
+            self.start_tree_scroll_target_dip,
+            tree_max,
+            dt_ms_f32,
+            self.animation_scale(),
+        );
+        self.start_tree_scroll_target_dip = target_tree;
+        self.start_tree_scroll_dip = next_tree;
+        // Start app list auto-hiding scrollbar opacity.
+        let show_tree_bar = (self.start_tree_hovered || tree_changed)
+            && self.rail_expand_progress <= 0.25
+            && !self.nav_panel.is_open();
+        let target_bar = if show_tree_bar { 1.0_f32 } else { 0.0_f32 };
+        if (self.start_tree_scrollbar_opacity - target_bar).abs() > 0.001 {
+            let dur = self.scaled_ui_duration(if show_tree_bar { 120 } else { 180 });
+            if dur == 0 {
+                self.start_tree_scrollbar_opacity = target_bar;
+            } else {
+                let step = dt_ms_f32 / dur as f32;
+                self.start_tree_scrollbar_opacity =
+                    if target_bar > self.start_tree_scrollbar_opacity {
+                        (self.start_tree_scrollbar_opacity + step).min(1.0)
+                    } else {
+                        (self.start_tree_scrollbar_opacity - step).max(0.0)
+                    };
+            }
+            changed = true;
+        }
+        // Start app list hover reveal incoming/outgoing fade.
+        let tree_hover_dur = self.scaled_animation_duration(bicktop_core::tile_ui::HOVER_REVEAL_MS);
+        if self.start_tree_hover_visual_row != self.hovered_start_tree_row {
+            self.start_tree_hover_outgoing_row = self.start_tree_hover_visual_row;
+            self.start_tree_hover_outgoing_elapsed_ms = 0;
+            self.start_tree_hover_outgoing_start_opacity =
+                hover_reveal_progress(self.start_tree_hover_elapsed_ms, tree_hover_dur);
+            self.start_tree_hover_visual_row = self.hovered_start_tree_row;
+            self.start_tree_hover_elapsed_ms = 0;
+            changed = true;
+        }
+        if self.start_tree_hover_visual_row.is_some() {
+            if tree_hover_dur > 0 && self.start_tree_hover_elapsed_ms < tree_hover_dur {
+                self.start_tree_hover_elapsed_ms = self
+                    .start_tree_hover_elapsed_ms
+                    .saturating_add(delta_ms)
+                    .min(tree_hover_dur);
+                changed = true;
+            } else if tree_hover_dur == 0 {
+                self.start_tree_hover_elapsed_ms = 0;
+            }
+        }
+        if self.start_tree_hover_outgoing_row.is_some() {
+            if tree_hover_dur > 0 && self.start_tree_hover_outgoing_elapsed_ms < tree_hover_dur {
+                self.start_tree_hover_outgoing_elapsed_ms = self
+                    .start_tree_hover_outgoing_elapsed_ms
+                    .saturating_add(delta_ms)
+                    .min(tree_hover_dur);
+                changed = true;
+            }
+            if tree_hover_dur == 0 || self.start_tree_hover_outgoing_elapsed_ms >= tree_hover_dur {
+                self.start_tree_hover_outgoing_row = None;
+                self.start_tree_hover_outgoing_elapsed_ms = 0;
+                self.start_tree_hover_outgoing_start_opacity = 0.0;
+                changed = true;
+            }
+        }
+        if tree_changed {
             changed = true;
         }
 
@@ -645,6 +847,22 @@ impl App {
     #[must_use]
     pub fn is_scrolling_active(&self) -> bool {
         smooth_scroll_is_active(self.scroll_dip, self.scroll_target_dip)
+            || (self.rail_expanded_target && self.rail_expand_progress < 0.999)
+            || (!self.rail_expanded_target && self.rail_expand_progress > 0.001)
+            || (!self.rail_expanded_target
+                && self.context_menu.is_none()
+                && self.active_tile_drag.is_none()
+                && self.active_group_drag.is_none()
+                && (self.hovered_rail_item.is_some()
+                    || self
+                        .geometry()
+                        .rail_layout
+                        .collapsed_contains(self.pointer_x, self.pointer_y)))
+            || (self.rail_hover_dwell_ms > 0 && self.rail_hover_dwell_ms < 180)
+            || smooth_scroll_is_active(
+                self.start_tree_scroll_dip,
+                self.start_tree_scroll_target_dip,
+            )
             || smooth_scroll_is_active(self.list_scroll_dip, self.list_scroll_target_dip)
             || self.dragging_canvas_scrollbar.is_some()
             || self.dragging_folder_scrollbar.is_some()
@@ -658,6 +876,10 @@ impl App {
             || self.tile_folder_expand_elapsed_ms < self.tile_folder_expand_duration_ms
             || self.needs_icon_animation()
             || self.pressed.is_some()
+            || self.pressed_folder_child.is_some()
+            || self.active_folder_child_drag.is_some()
+            || self.pressed_start_tree_drag.is_some()
+            || self.active_start_tree_drag.is_some()
             || self.active_tile_drag.is_some()
             || self.active_group_drag.is_some()
             || self.tile_drag_settle.is_some()
@@ -706,6 +928,32 @@ impl App {
             || (self.nav_press_outgoing_item.is_some()
                 && self.nav_press_outgoing_elapsed_ms
                     < self.scaled_animation_duration(NAV_RAIL_PRESS_MS))
+            || (self.rail_expanded_target && self.rail_expand_progress < 0.999)
+            || (!self.rail_expanded_target && self.rail_expand_progress > 0.001)
+            || (!self.rail_expanded_target
+                && self.context_menu.is_none()
+                && self.active_tile_drag.is_none()
+                && self.active_group_drag.is_none()
+                && (self.hovered_rail_item.is_some()
+                    || self
+                        .geometry()
+                        .rail_layout
+                        .collapsed_contains(self.pointer_x, self.pointer_y)))
+            || (self.rail_hover_dwell_ms > 0 && self.rail_hover_dwell_ms < 180)
+            || smooth_scroll_is_active(
+                self.start_tree_scroll_dip,
+                self.start_tree_scroll_target_dip,
+            )
+            || (self.start_tree_scrollbar_opacity > 0.001
+                && self.start_tree_scrollbar_opacity < 0.999)
+            || (self.start_tree_hovered && self.start_tree_scrollbar_opacity < 0.999)
+            || (!self.start_tree_hovered && self.start_tree_scrollbar_opacity > 0.001)
+            || (self.animation_scale() > 0.0
+                && self.start_tree_hover_visual_row != self.hovered_start_tree_row)
+            || (self.start_tree_hover_visual_row.is_some()
+                && self.start_tree_hover_elapsed_ms
+                    < self.scaled_animation_duration(bicktop_core::tile_ui::HOVER_REVEAL_MS))
+            || self.start_tree_hover_outgoing_row.is_some()
             || smooth_scroll_is_active(self.list_scroll_dip, self.list_scroll_target_dip)
     }
 
@@ -767,9 +1015,15 @@ impl App {
         self.dragging_canvas_scrollbar.is_some()
             || self.is_folder_scrollbar_dragging()
             || self.pressed.is_some()
+            || self.pressed_folder_child.is_some()
+            || self.active_folder_child_drag.is_some()
+            || self.pressed_start_tree_drag.is_some()
+            || self.active_start_tree_drag.is_some()
             || self.pressed_rail_item.is_some()
             || self.pressed_search_row.is_some()
             || self.pressed_power_row.is_some()
+            || self.pressed_account_row.is_some()
+            || self.pressed_start_tree_row.is_some()
             || self.pressed_list_tile.is_some()
             || self.active_tile_drag.is_some()
             || self.active_group_drag.is_some()

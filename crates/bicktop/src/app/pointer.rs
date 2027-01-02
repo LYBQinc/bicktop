@@ -20,6 +20,8 @@ impl App {
         self.folder_scrollbar_hovered_key = None;
         self.canvas_scrollbar_hovered = false;
         self.hovered_rail_item = None;
+        self.hovered_start_tree_row = None;
+        self.start_tree_hovered = false;
         had
     }
 
@@ -71,8 +73,37 @@ impl App {
                 return self.begin_group_drag(group_index);
             }
         }
+        if self.active_start_tree_drag.is_some() {
+            return self.update_active_start_tree_drag_pointer(x, y);
+        }
+        if let Some(press) = self.pressed_start_tree_drag.as_ref() {
+            let threshold = 8.0 * self.geometry().scale.max(0.1);
+            let dx = (x - press.start_x) as f32;
+            let dy = (y - press.start_y) as f32;
+            if dx * dx + dy * dy > threshold * threshold
+                && let Some(press) = self.pressed_start_tree_drag.take()
+            {
+                self.pressed_start_tree_row = None;
+                self.active_start_tree_drag = Some(ActiveStartTreeDrag {
+                    title: press.title,
+                    target: press.target,
+                    kind: press.kind,
+                    pointer_x: x,
+                    pointer_y: y,
+                    over_canvas: false,
+                    drop_preview_rect_dip: None,
+                    target_group_id: None,
+                    target_col: None,
+                    target_row: None,
+                });
+                return self.update_active_start_tree_drag_pointer(x, y);
+            }
+        }
         if self.active_group_drag.is_some() {
             return self.update_active_group_drag_pointer(x, y);
+        }
+        if self.active_folder_child_drag.is_some() {
+            return self.update_active_folder_child_drag_pointer(x, y);
         }
         if self.active_tile_drag.is_some() {
             return self.update_active_tile_drag_pointer(x, y);
@@ -87,12 +118,25 @@ impl App {
             }
             return changed;
         }
+        if let Some(press) = self.pressed_folder_child.as_ref() {
+            let threshold =
+                bicktop_core::tile_ui::DRAG_START_DISTANCE_DIP * self.geometry().scale.max(0.1);
+            let delta_x = (x - press.start_x) as f32;
+            let delta_y = (y - press.start_y) as f32;
+            if press.hold_elapsed_ms() >= TILE_DRAG_HOLD_MS
+                && delta_x * delta_x + delta_y * delta_y > threshold * threshold
+                && self.begin_folder_child_drag_from_press()
+            {
+                return true;
+            }
+        }
         if let Some(press) = self.pressed.as_ref() {
             let threshold =
                 bicktop_core::tile_ui::DRAG_START_DISTANCE_DIP * self.geometry().scale.max(0.1);
             let delta_x = (x - press.start_x) as f32;
             let delta_y = (y - press.start_y) as f32;
-            if delta_x * delta_x + delta_y * delta_y > threshold * threshold
+            if press.hold_elapsed_ms() >= TILE_DRAG_HOLD_MS
+                && delta_x * delta_x + delta_y * delta_y > threshold * threshold
                 && self.begin_tile_drag_from_press()
             {
                 return true;
@@ -116,7 +160,9 @@ impl App {
             self.hovered_group_header = None;
             self.folder_scrollbar_hovered_key = None;
             self.canvas_scrollbar_hovered = false;
-            return nav_changed || had_canvas_hover;
+            return nav_changed
+                || had_canvas_hover
+                || (pointer_moved && self.settings.hover_reveal_intensity > 0.001);
         }
 
         if self.view_mode != ViewMode::Tiles {
@@ -161,7 +207,12 @@ impl App {
             self.hovered_list_control = hovered_control;
             self.hovered_letter_index = hovered_letter_index;
             self.hovered_list_header = hovered_header;
-            return nav_changed || line_changed || had_canvas_hover;
+            return nav_changed
+                || line_changed
+                || had_canvas_hover
+                || (pointer_moved
+                    && self.settings.hover_reveal_intensity > 0.001
+                    && geometry.content.contains(x as f32, y as f32));
         }
 
         self.hovered_list_tile = None;
@@ -208,7 +259,7 @@ impl App {
             }
             if self.settings.hover_reveal_intensity > 0.001 && !self.tile_board.tiles.is_empty() {
                 let grid = self.geometry().grid;
-                let reveal_pad = 150.0 * grid.scale;
+                let reveal_pad = 85.0 * grid.scale;
                 let fx = x as f32;
                 let fy = y as f32;
                 if fx >= grid.grid_left - reveal_pad
@@ -227,11 +278,17 @@ impl App {
         self.pointer_x = x;
         self.pointer_y = y;
         self.keyboard_focus_visible = false;
-        if self.active_tile_drag.is_some() || self.active_group_drag.is_some() {
+        if self.active_tile_drag.is_some()
+            || self.active_group_drag.is_some()
+            || self.active_folder_child_drag.is_some()
+            || self.active_start_tree_drag.is_some()
+        {
             let _ = self.cancel_pointer_interaction();
             return true;
         }
         self.pressed = None;
+        self.pressed_folder_child = None;
+        self.pressed_start_tree_drag = None;
         self.pressed_list_tile = None;
         self.rebound = None;
         self.tile_drag_settle = None;
@@ -337,9 +394,7 @@ impl App {
         }
 
         if self.begin_canvas_scrollbar_drag(x, y) {
-            // SAFETY: self.hwnd belongs to this UI thread and remains live while
-            // the canvas scrollbar drag is active.
-            let _ = unsafe { SetCapture(self.hwnd) };
+            acquire_window_capture(self.hwnd);
             return true;
         }
         match self.hit_test_expanded_drawer(x, y) {
@@ -353,9 +408,15 @@ impl App {
                 folder_id,
                 child_index,
             } => {
-                if self.run_mode == RunMode::Start {
-                    let _ = self.open_folder_child(&folder_id, child_index);
-                }
+                self.pressed_folder_child = Some(FolderChildPressState {
+                    folder_id,
+                    child_index,
+                    start_x: x,
+                    start_y: y,
+                    elapsed_ms: 0,
+                    pressed_at: Instant::now(),
+                });
+                acquire_window_capture(self.hwnd);
                 return true;
             }
             super::tile_folder::DrawerHit::Background => {
@@ -368,15 +429,14 @@ impl App {
                 GroupHeaderHit::Collapse(index) => self.toggle_group_header(index),
                 GroupHeaderHit::Rename(index) => {
                     self.pending_group_drag = Some((index, x, y));
+                    acquire_window_capture(self.hwnd);
                     true
                 }
                 GroupHeaderHit::Drag(index) => self.begin_group_drag(index),
             };
         }
         if self.begin_folder_scrollbar_drag(x, y) {
-            // SAFETY: self.hwnd belongs to this UI thread and remains live while
-            // the folder-list scrollbar drag is active.
-            let _ = unsafe { SetCapture(self.hwnd) };
+            acquire_window_capture(self.hwnd);
             return true;
         }
         if let Some((tile_index, row)) = self.folder_list_row_at(x, y)
@@ -391,8 +451,7 @@ impl App {
             self.selection
                 .click_in_order(index, toggle, range, &ordered);
             if self.try_begin_tile_resize(index, x, y) {
-                // SAFETY: self.hwnd is live on the UI thread.
-                let _ = unsafe { SetCapture(self.hwnd) };
+                acquire_window_capture(self.hwnd);
                 return true;
             }
             if self.selection.is_selected(index)
@@ -404,7 +463,9 @@ impl App {
                     start_x: x,
                     start_y: y,
                     elapsed_ms: 0,
+                    pressed_at: Instant::now(),
                 });
+                acquire_window_capture(self.hwnd);
             }
             return true;
         }
@@ -414,10 +475,7 @@ impl App {
             self.selection.clear();
         }
         self.pending_marquee = Some((x, y, toggle));
-        if !self.hwnd.0.is_null() {
-            // SAFETY: self.hwnd belongs to this UI thread and remains live while pending/active.
-            let _ = unsafe { SetCapture(self.hwnd) };
-        }
+        acquire_window_capture(self.hwnd);
         true
     }
 
@@ -430,6 +488,13 @@ impl App {
     pub fn on_lbutton_up(&mut self, x: i32, y: i32) -> bool {
         self.pointer_x = x;
         self.pointer_y = y;
+        if self.active_start_tree_drag.is_some() {
+            let _ = self.update_active_start_tree_drag_pointer(x, y);
+            return self.finish_active_start_tree_drag();
+        }
+        if self.pressed_start_tree_drag.take().is_some() {
+            release_window_capture(self.hwnd);
+        }
         if self.dragging_canvas_scrollbar.is_none()
             && self.dragging_folder_scrollbar.is_none()
             && self.handle_nav_lbutton_up(x, y)
@@ -440,8 +505,7 @@ impl App {
             let _ = self.update_canvas_scrollbar_drag(y);
             self.dragging_canvas_scrollbar = None;
             self.scrollbar_idle_ms = 0;
-            // SAFETY: This UI thread acquired capture when the scrollbar drag began.
-            let _ = unsafe { ReleaseCapture() };
+            release_window_capture(self.hwnd);
             return true;
         }
         if let Some(drag) = self.dragging_folder_scrollbar.take() {
@@ -457,22 +521,19 @@ impl App {
             } else if !preview_stable {
                 self.folder_scrollbar_hovered_key = None;
             }
-            // SAFETY: This UI thread acquired capture when the scrollbar drag began.
-            let _ = unsafe { ReleaseCapture() };
+            release_window_capture(self.hwnd);
             return true;
         }
         if self.active_marquee.take().is_some() || self.pending_marquee.take().is_some() {
-            if !self.hwnd.0.is_null() {
-                let _ = unsafe { ReleaseCapture() };
-            }
+            release_window_capture(self.hwnd);
             return true;
         }
         if let Some((group_index, _, _)) = self.pending_group_drag.take() {
+            release_window_capture(self.hwnd);
             return self.begin_rename_group(group_index);
         }
         if let Some(resize) = self.active_tile_resize.take() {
-            // SAFETY: Capture was acquired when tile resize began.
-            let _ = unsafe { ReleaseCapture() };
+            release_window_capture(self.hwnd);
             self.clear_regular_status();
             if resize.preview_size != resize.initial_size {
                 self.push_undo_snapshot();
@@ -480,13 +541,60 @@ impl App {
             }
             return true;
         }
+        if self.active_start_tree_drag.is_some() {
+            return self.update_active_start_tree_drag_pointer(x, y);
+        }
+        if let Some(press) = self.pressed_start_tree_drag.as_ref() {
+            let threshold = 8.0 * self.geometry().scale.max(0.1);
+            let dx = (x - press.start_x) as f32;
+            let dy = (y - press.start_y) as f32;
+            if dx * dx + dy * dy > threshold * threshold
+                && let Some(press) = self.pressed_start_tree_drag.take()
+            {
+                self.pressed_start_tree_row = None;
+                self.active_start_tree_drag = Some(ActiveStartTreeDrag {
+                    title: press.title,
+                    target: press.target,
+                    kind: press.kind,
+                    pointer_x: x,
+                    pointer_y: y,
+                    over_canvas: false,
+                    drop_preview_rect_dip: None,
+                    target_group_id: None,
+                    target_col: None,
+                    target_row: None,
+                });
+                return self.update_active_start_tree_drag_pointer(x, y);
+            }
+        }
         if self.active_group_drag.is_some() {
             let _ = self.update_active_group_drag_pointer(x, y);
             return self.finish_active_group_drag();
         }
+        if self.active_folder_child_drag.is_some() {
+            let _ = self.update_active_folder_child_drag_pointer(x, y);
+            return self.finish_active_folder_child_drag();
+        }
         if self.active_tile_drag.is_some() {
             let _ = self.update_active_tile_drag_pointer(x, y);
             return self.finish_active_tile_drag();
+        }
+        if let Some(press) = self.pressed_folder_child.take() {
+            release_window_capture(self.hwnd);
+            if self.run_mode == RunMode::Start {
+                let within_hold = press.hold_elapsed_ms() < TILE_DRAG_HOLD_MS;
+                let still_on_child = matches!(
+                    self.hit_test_expanded_drawer(x, y),
+                    super::tile_folder::DrawerHit::Child {
+                        folder_id,
+                        child_index,
+                    } if folder_id == press.folder_id && child_index == press.child_index
+                );
+                if within_hold || still_on_child {
+                    let _ = self.open_folder_child(&press.folder_id, press.child_index);
+                }
+            }
+            return true;
         }
         if let Some(control) = self.pressed_list_control.take() {
             if control == ListToolbarControl::Order {
@@ -509,13 +617,17 @@ impl App {
         let Some(press) = self.pressed.take() else {
             return false;
         };
+        release_window_capture(self.hwnd);
         let still_exists = self
             .tile_board
             .tiles
             .get(press.source_index)
             .is_some_and(|tile| tile.id == press.tile_id);
         if still_exists {
-            if self.run_mode == RunMode::Start && self.tile_at(x, y) == Some(press.source_index) {
+            let within_hold = press.hold_elapsed_ms() < TILE_DRAG_HOLD_MS;
+            if self.run_mode == RunMode::Start
+                && (within_hold || self.tile_at(x, y) == Some(press.source_index))
+            {
                 self.open_entry(press.source_index, false);
                 if self.start_hide_requested
                     && self.scaled_animation_duration(bicktop_core::tile_ui::PRESS_REBOUND_MS) > 0
@@ -544,7 +656,10 @@ impl App {
     }
 
     pub fn on_double_click(&mut self, x: i32, y: i32, ctrl: bool) {
-        if self.active_tile_drag.is_some() || self.active_group_drag.is_some() {
+        if self.active_tile_drag.is_some()
+            || self.active_group_drag.is_some()
+            || self.active_folder_child_drag.is_some()
+        {
             return;
         }
         if self.nav_panel.is_open() || self.nav_consumes_pointer(x, y) {
@@ -555,10 +670,12 @@ impl App {
             child_index,
         } = self.hit_test_expanded_drawer(x, y)
         {
+            self.pressed_folder_child = None;
             let _ = self.open_folder_child(&folder_id, child_index);
             return;
         }
         self.pressed = None;
+        self.pressed_folder_child = None;
         self.rebound = None;
         self.tile_drag_settle = None;
         if self.view_mode != ViewMode::Tiles {
@@ -598,12 +715,29 @@ impl App {
                         let _ = self.handle_sys_search_wheel(wheel_delta);
                     }
                 }
-                NavPanel::Power | NavPanel::Closed => {}
+                NavPanel::Power | NavPanel::Account | NavPanel::Closed => {}
             }
             return true;
         }
         if geometry.nav_rail_contains(x, y) {
             return true;
+        }
+        if geometry
+            .start_app_tree_bounds
+            .is_some_and(|r| point_in_rect(&r, x, y))
+        {
+            let steps = wheel_delta as f32 / 120.0;
+            let maximum = self.start_tree_max_scroll_dip();
+            let next = (self.start_tree_scroll_target_dip
+                - steps * bicktop_core::tile_ui::WHEEL_STEP_DIP)
+                .clamp(0.0, maximum);
+            let changed = (next - self.start_tree_scroll_target_dip).abs() > 0.01;
+            self.start_tree_scroll_target_dip = next;
+            if wheel_delta % 120 != 0 || self.animation_scale() <= 0.0 {
+                self.start_tree_scroll_dip = next;
+            }
+            self.sync_visible_icons();
+            return changed;
         }
         if self.view_mode != ViewMode::Tiles {
             let list = self.list_geometry();

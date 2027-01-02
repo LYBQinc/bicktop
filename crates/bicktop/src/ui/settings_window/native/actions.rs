@@ -4,11 +4,10 @@ use std::time::{Duration, Instant};
 
 use bicktop_core::{
     ANIMATION_SPEED_LIMITS, BACKGROUND_TRANSPARENCY_LIMITS, BLUR_SIGMA_LIMITS, BackgroundEffect,
-    BackgroundSource, GLASS_TINT_OPACITY_LIMITS, GROUP_GAP_LIMITS, GROUP_UNITS_MAX,
-    GROUP_UNITS_MIN, HOVER_REVEAL_INTENSITY_LIMITS, LIST_SORT_MODES, PANEL_RADIUS_LIMITS,
-    REFRACTION_STRENGTH_LIMITS, RgbColor, SETTINGS_BACKGROUND_COLOR_PRESETS,
-    SETTINGS_THEME_COLOR_PRESETS, SETTINGS_TINT_COLOR_PRESETS, Settings, TILE_CORNER_RADIUS_LIMITS,
-    TILE_GAP_LIMITS, TILE_OPACITY_LIMITS, TILE_SCALE_LIMITS,
+    BackgroundSource, GROUP_GAP_LIMITS, GROUP_UNITS_MAX, GROUP_UNITS_MIN,
+    HOVER_REVEAL_INTENSITY_LIMITS, LIST_SORT_MODES, PANEL_RADIUS_LIMITS, RgbColor,
+    SETTINGS_BACKGROUND_COLOR_PRESETS, SETTINGS_THEME_COLOR_PRESETS, SETTINGS_TINT_COLOR_PRESETS,
+    Settings, TILE_CORNER_RADIUS_LIMITS, TILE_GAP_LIMITS, TILE_OPACITY_LIMITS, TILE_SCALE_LIMITS,
 };
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Com::{
@@ -60,6 +59,34 @@ impl SettingsWindowState {
                     fraction,
                 );
             }
+            SettingsControlId::StartMotionSpeedSlider => {
+                self.settings.start_motion_speed = window::lerp_limits(
+                    ANIMATION_SPEED_LIMITS.0,
+                    ANIMATION_SPEED_LIMITS.1,
+                    fraction,
+                );
+            }
+            SettingsControlId::TileRevealSpeedSlider => {
+                self.settings.tile_reveal_speed = window::lerp_limits(
+                    ANIMATION_SPEED_LIMITS.0,
+                    ANIMATION_SPEED_LIMITS.1,
+                    fraction,
+                );
+            }
+            SettingsControlId::ViewSwitchSpeedSlider => {
+                self.settings.view_switch_speed = window::lerp_limits(
+                    ANIMATION_SPEED_LIMITS.0,
+                    ANIMATION_SPEED_LIMITS.1,
+                    fraction,
+                );
+            }
+            SettingsControlId::UiMotionSpeedSlider => {
+                self.settings.ui_motion_speed = window::lerp_limits(
+                    ANIMATION_SPEED_LIMITS.0,
+                    ANIMATION_SPEED_LIMITS.1,
+                    fraction,
+                );
+            }
             SettingsControlId::HoverRevealSlider => {
                 self.settings.hover_reveal_intensity = window::lerp_limits(
                     HOVER_REVEAL_INTENSITY_LIMITS.0,
@@ -91,41 +118,6 @@ impl SettingsWindowState {
                     BACKGROUND_TRANSPARENCY_LIMITS.1,
                     fraction,
                 );
-            }
-            SettingsControlId::TintOpacitySlider => {
-                self.settings.glass_tint_opacity = window::lerp_limits(
-                    GLASS_TINT_OPACITY_LIMITS.0,
-                    GLASS_TINT_OPACITY_LIMITS.1,
-                    fraction,
-                );
-            }
-            SettingsControlId::RefractionSlider => {
-                self.settings.refraction_strength = window::lerp_limits(
-                    REFRACTION_STRENGTH_LIMITS.0,
-                    REFRACTION_STRENGTH_LIMITS.1,
-                    fraction,
-                );
-            }
-            SettingsControlId::LiquidRadiusSlider => {
-                let (lo, hi) = bicktop_core::LIQUID_GLASS_RADIUS_LIMITS;
-                self.settings.liquid_glass_radius_dip =
-                    window::lerp_limits(lo, hi, fraction).round();
-            }
-            SettingsControlId::GlassDispersionSlider => {
-                let (lo, hi) = bicktop_core::GLASS_DISPERSION_LIMITS;
-                self.settings.glass_dispersion = window::lerp_limits(lo, hi, fraction);
-            }
-            SettingsControlId::GlassBevelSlider => {
-                let (lo, hi) = bicktop_core::GLASS_BEVEL_DIP_LIMITS;
-                self.settings.glass_bevel_dip = window::lerp_limits(lo, hi, fraction).round();
-            }
-            SettingsControlId::GlassBlurSlider => {
-                let (lo, hi) = bicktop_core::GLASS_BLUR_SIGMA_LIMITS;
-                self.settings.glass_blur_sigma = window::lerp_limits(lo, hi, fraction).round();
-            }
-            SettingsControlId::GlassGlareSlider => {
-                let (lo, hi) = bicktop_core::GLASS_GLARE_INTENSITY_LIMITS;
-                self.settings.glass_glare_intensity = window::lerp_limits(lo, hi, fraction);
             }
             SettingsControlId::TileGlassRefractionSlider => {
                 let (lo, hi) = bicktop_core::TILE_GLASS_REFRACTION_LIMITS;
@@ -227,7 +219,7 @@ impl SettingsWindowState {
                     .map(|item| (item.page, item.title));
                 if let Some((page, title)) = target {
                     if title.contains("液态玻璃") {
-                        self.collapsed_sections = 0;
+                        self.expanded_sections = u64::MAX;
                     }
                     self.search_query.clear();
                     self.search_focused = false;
@@ -235,7 +227,7 @@ impl SettingsWindowState {
                 }
             }
             SettingsControlId::SectionToggle(section) => {
-                self.collapsed_sections ^= section.bit();
+                self.expanded_sections ^= section.bit();
                 self.clamp_scroll();
             }
             SettingsControlId::Nav(page) => {
@@ -252,10 +244,12 @@ impl SettingsWindowState {
                 self.settings.auto_contrast = !self.settings.auto_contrast;
                 self.save_and_notify();
             }
-            SettingsControlId::TileLiquidGlassSwitch => {
-                self.settings.tile_liquid_glass = !self.settings.tile_liquid_glass;
-                self.clamp_scroll();
-                self.save_and_notify();
+            SettingsControlId::TileTheme(liquid) => {
+                if self.settings.tile_liquid_glass != liquid {
+                    self.settings.tile_liquid_glass = liquid;
+                    self.clamp_scroll();
+                    self.save_and_notify();
+                }
             }
             SettingsControlId::TileGlassTensionSwitch => {
                 self.settings.tile_glass_tension = !self.settings.tile_glass_tension;
@@ -293,6 +287,7 @@ impl SettingsWindowState {
             }
             SettingsControlId::BackgroundEffect(effect) => {
                 self.settings.select_background_effect(effect);
+                self.clamp_scroll();
                 self.save_and_notify();
             }
             SettingsControlId::BackgroundSource(source) => {
@@ -488,6 +483,7 @@ impl SettingsWindowState {
                 self.save_and_notify();
             }
             SettingsControlId::CheckForUpdates => {
+                self.set_title("Bicktop 设置 · 正在检查更新...");
                 self.post_parent(crate::window::WM_APP_CHECK_UPDATES);
             }
             SettingsControlId::OpenChangelog => {
@@ -496,9 +492,19 @@ impl SettingsWindowState {
             SettingsControlId::OpenOnboarding => {
                 self.post_parent(crate::window::WM_APP_OPEN_ONBOARDING);
             }
-            SettingsControlId::StartHotkey(hotkey) => {
-                self.settings.start_hotkey = hotkey;
+            SettingsControlId::HotkeyRecorder => {
+                self.recording_hotkey = !self.recording_hotkey;
+            }
+            SettingsControlId::LeftRailToggle(opt) => {
+                opt.toggle(&mut self.settings.left_rail);
                 self.save_and_notify();
+            }
+            SettingsControlId::SidebarCheckUpdates => {
+                self.set_title("Bicktop 设置 · 正在检查更新...");
+                self.post_parent(crate::window::WM_APP_CHECK_UPDATES);
+            }
+            SettingsControlId::SidebarOnboarding => {
+                self.post_parent(crate::window::WM_APP_OPEN_ONBOARDING);
             }
             SettingsControlId::StartFullscreenSwitch => {
                 self.settings.start_fullscreen = !self.settings.start_fullscreen;

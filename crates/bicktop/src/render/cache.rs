@@ -51,6 +51,14 @@ impl RenderResources {
                 color: color(255, 255, 255),
             },
             D2D1_GRADIENT_STOP {
+                position: 0.35,
+                color: fade(color(255, 255, 255), 0.46),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.70,
+                color: fade(color(255, 255, 255), 0.12),
+            },
+            D2D1_GRADIENT_STOP {
                 position: 1.0,
                 color: fade(color(255, 255, 255), 0.0),
             },

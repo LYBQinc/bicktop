@@ -67,7 +67,6 @@ use crate::gfx::text::{
 use crate::gfx::{ComGuard, d2d::RenderSurface};
 use crate::presenter::Presenter;
 use crate::ui::list_view::{ListViewGeometry, PixelBounds, clean_scroll};
-use crate::ui::search_flyout::{SearchVisualKind, layout_search_rows};
 
 mod cache;
 mod canvas;
@@ -350,13 +349,15 @@ pub(crate) struct RenderModel<'a> {
     view_transition_old_opacity: f32,
     search_query: Cow<'a, str>,
     ime_composition: Cow<'a, str>,
-    import_mode: bool,
     expanded_tile_folder: Option<&'a str>,
+    folder_child_drag: Option<&'a crate::app::ActiveFolderChildDrag>,
+    start_tree_drag: Option<&'a crate::app::ActiveStartTreeDrag>,
     tile_folder_expand_progress: f32,
     search_results: Cow<'a, SearchResults>,
     search_selection: Option<usize>,
     search_scroll_dip: f32,
     hovered_search_row: Option<usize>,
+    #[allow(dead_code)]
     pressed_search_row: Option<usize>,
     sys_search_results: Cow<'a, bicktop_core::SysSearchResults>,
     sys_search_selected: Option<usize>,
@@ -374,6 +375,21 @@ pub(crate) struct RenderModel<'a> {
     power_selection: usize,
     hovered_power_row: Option<usize>,
     pressed_power_row: Option<usize>,
+    #[allow(dead_code)]
+    account_selection: usize,
+    hovered_account_row: Option<usize>,
+    pressed_account_row: Option<usize>,
+    rail_expand_progress: f32,
+    start_app_tree: &'a [bicktop_core::StartAppGroup],
+    start_tree_expanded_folders: &'a std::collections::HashSet<String>,
+    start_tree_scroll_dip: f32,
+    pressed_start_tree_row: Option<usize>,
+    start_tree_scrollbar_opacity: f32,
+    start_tree_hover_visual_row: Option<usize>,
+    start_tree_hover_progress: f32,
+    start_tree_hover_outgoing_row: Option<usize>,
+    start_tree_hover_outgoing_opacity: f32,
+    user_display_name: &'a str,
     list_model: Cow<'a, ListViewModel>,
     installed_apps: &'a [bicktop_core::InstalledAppEntry],
     list_scroll_dip: f32,

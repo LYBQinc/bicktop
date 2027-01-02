@@ -496,8 +496,102 @@ impl<'a> Painter<'a> {
             draw_result = self.draw_expanded_tile_folder_drawer(model, grid, drawer);
         }
 
-        if draw_result.is_ok() && model.import_mode {
-            draw_result = self.draw_import_mode_banner(grid);
+        if draw_result.is_ok()
+            && let Some(drag) = model.start_tree_drag
+        {
+            if let Some(drop_dip) = drag.drop_preview_rect_dip {
+                let drop_bounds = grid_rect_to_window(grid, drop_dip, model.scroll);
+                self.round_rect(
+                    drop_bounds,
+                    self.px(model.settings.tile_corner_radius_dip),
+                    fade(self.accent, 0.22),
+                    fade(self.accent, 0.92),
+                    self.px(1.8).max(1.5),
+                );
+            }
+            let pill_w = self.px(164.0);
+            let pill_h = self.px(42.0);
+            let px = drag.pointer_x as f32;
+            let py = drag.pointer_y as f32;
+            let pill = rect(
+                px - self.px(20.0),
+                py - pill_h * 0.5,
+                px - self.px(20.0) + pill_w,
+                py + pill_h * 0.5,
+            );
+            self.round_rect(
+                rect(
+                    pill.left + self.px(2.0),
+                    pill.top + self.px(5.0),
+                    pill.right + self.px(2.0),
+                    pill.bottom + self.px(5.0),
+                ),
+                self.px(6.0),
+                fade(color(0, 0, 0), 0.34),
+                fade(color(0, 0, 0), 0.0),
+                0.0,
+            );
+            self.round_rect(
+                pill,
+                self.px(6.0),
+                fade(color(24, 28, 36), 0.90),
+                if drag.over_canvas {
+                    fade(self.accent, 0.94)
+                } else {
+                    fade(color(255, 255, 255), 0.28)
+                },
+                self.px(1.4).max(1.2),
+            );
+            let side = self.px(24.0);
+            let icon_bounds = rect(
+                pill.left + self.px(9.0),
+                (pill.top + pill.bottom - side) * 0.5,
+                pill.left + self.px(9.0) + side,
+                (pill.top + pill.bottom + side) * 0.5,
+            );
+            let _ = self.draw_icon_or_fallback(
+                model.icons,
+                IconDraw {
+                    target: &drag.target,
+                    kind: drag.kind,
+                    title: &drag.title,
+                    bounds: icon_bounds,
+                    accent: self.accent,
+                    display_dip: 24.0,
+                },
+            );
+            let text_right = if drag.over_canvas {
+                pill.right - self.px(26.0)
+            } else {
+                pill.right - self.px(8.0)
+            };
+            let _ = self.text_left(
+                &drag.title,
+                BODY_BOLD,
+                TEXT_PRIMARY,
+                rect(
+                    icon_bounds.right + self.px(8.0),
+                    pill.top,
+                    text_right,
+                    pill.bottom,
+                ),
+            );
+            if drag.over_canvas {
+                let badge = rect(
+                    pill.right - self.px(22.0),
+                    (pill.top + pill.bottom - self.px(16.0)) * 0.5,
+                    pill.right - self.px(6.0),
+                    (pill.top + pill.bottom + self.px(16.0)) * 0.5,
+                );
+                self.round_rect(
+                    badge,
+                    self.px(8.0),
+                    fade(self.accent, 0.92),
+                    fade(self.accent, 0.0),
+                    0.0,
+                );
+                let _ = self.text_center("+", SMALL_BOLD, TEXT_PRIMARY, badge);
+            }
         }
 
         if draw_result.is_ok()

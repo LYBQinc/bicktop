@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::core::{Error, HRESULT, s, w};
 
-pub(super) const MAX_GPU_TILES: usize = 64;
+pub(crate) const MAX_GPU_TILES: usize = 64;
 
 pub(super) const LIQUID_GLASS_HLSL: &str = r#"
 Texture2D<float4> desktopTex : register(t0);
@@ -21,12 +21,26 @@ cbuffer GlassParams : register(b0) {
     float4 optical2;      // x = blurSigmaPx, y = glareIntensity, z = tileCount, w = unused
     float4 tintColor;     // rgb = tint color, a = panel tintOpacity
     float4 tileOptical1;  // x = tileBevelPx, y = tileRefraction, z = tileDispersion, w = tileBlurPx
-    float4 tileOptical2;  // x = tileGlare, y = tileTintOpacity, z = pivotY, w = unused
+    float4 tileOptical2;  // x = tileGlare, y = tileTintOpacity, z = pivotY, w = tileGlassAlpha
     float4 motionInfo;    // x = offsetYPx, y = scaleX, z = scaleY, w = opticalBoost
     float4 dragBounds;    // xy = top-left px in panel, zw = size px (0 when inactive)
     float4 dragParams;    // x = cornerRadiusPx, y = tensionMode, z = smoothKPx, w = mergeActive
     float4 flowParams;    // x = active, y = frontU, z = crestU, w = crestSigma
     float4 flowWave;      // x = crestAmp, y = meanG, z = meniscusAmp, w = phase
+    float4 maskParams;    // x = cornerMaskCode, y = dimming, z = vignette, w = curveActive
+    float4 basicColor1;   // rgb = screenFilterRgb, a = screenFilterStrength
+    float4 basicColor2;   // x = saturation, y = contrast, z = temperature, w = mistAmount
+    float4 surfaceFx;     // x = mistSoftness, y = scratchAmount, z = scratchDensity, w = scratchAngleRad
+    float4 lookWeights1;  // x = vintage, y = blueHour, z = roseViolet, w = warmGold
+    float4 lookWeights2;  // x = monoFilm, y = tealCinema, z = screenTolerance, w = unused
+    float4 volMosaic;     // x = strength, y = cellPx, z = bevelRatio, w = refraction
+    float4 volPebble;     // x = strength, y = scalePx, z = depth, w = smoothness
+    float4 volLens;       // x = strength, y = curvature, z = centerX (-1..1), w = centerY (-1..1)
+    float4 curveMaster;   // xyzw = master[1..4]
+    float4 curveMeta;     // x = master[0], y = r[0], z = g[0], w = b[0]
+    float4 curveR;        // xyzw = r[1..4]
+    float4 curveG;        // xyzw = g[1..4]
+    float4 curveB;        // xyzw = b[1..4]
 };
 
 cbuffer TileRects : register(b1) {
@@ -87,14 +101,212 @@ float evalFlowFrontY(float x, float2 pSize) {
     return (1.0 - flowParams.y) * pSize.y - meniscusPx;
 }
 
+float panelShapeSdf(float2 p, float2 c, float2 h, float r, float mode, bool useSmooth) {
+    if (mode < 0.5) {
+        // Sharp 90-degree corners
+        return roundedRectSdf(p, c, h, 0.0);
+    } else if (mode < 1.5) {
+        // Standard circular rounded corners
+        return useSmooth ? smoothRectSdf(p, c, h, r) : roundedRectSdf(p, c, h, r);
+    } else if (mode < 2.5) {
+        // Natural continuous-curvature squircle (superellipse p = 4.2)
+        float rr = clamp(r, 0.0, min(h.x, h.y));
+        if (rr <= 0.5) {
+            return roundedRectSdf(p, c, h, 0.0);
+        }
+        float2 q = abs(p - c) - h + rr;
+        float2 qp = max(q, 0.0);
+        float cDist = pow(pow(max(qp.x, 1e-4), 4.2) + pow(max(qp.y, 1e-4), 4.2), 1.0 / 4.2);
+        float m = max(q.x, q.y);
+        if (useSmooth) {
+            float k = max(rr * 0.55, 6.0);
+            float s = max(k - abs(q.x - q.y), 0.0);
+            m += 0.25 * s * s / k;
+        }
+        return cDist + min(m, 0.0) - rr;
+    } else {
+        // Chamfered 45-degree diagonal corners
+        float rr = clamp(r, 0.0, min(h.x, h.y));
+        float2 ap = abs(p - c);
+        float dBox = max(ap.x - h.x, ap.y - h.y);
+        float dCut = ((ap.x - h.x) + (ap.y - h.y) + rr) * 0.70710678;
+        return max(dBox, dCut);
+    }
+}
+
 float evalPanelSdf(float2 q, float2 pHalf, float2 pSize, float pRad, bool useSmooth) {
-    float dP = useSmooth ? smoothRectSdf(q, pHalf, pHalf, pRad) : roundedRectSdf(q, pHalf, pHalf, pRad);
+    float dP = panelShapeSdf(q, pHalf, pHalf, pRad, maskParams.x, useSmooth);
     if (flowParams.x > 0.5 && flowParams.y < 0.999) {
         float frontY = evalFlowFrontY(q.x, pSize);
         float frontCornerK = max(min(pSize.x, pSize.y) * 0.08 * flowWave.z, 1.0);
         return smaxPoly(dP, frontY - q.y, frontCornerK);
     }
     return dP;
+}
+
+float hash21(float2 p) {
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float valueNoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float a = hash21(i);
+    float b = hash21(i + float2(1.0, 0.0));
+    float c = hash21(i + float2(0.0, 1.0));
+    float d = hash21(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+float pebbleHeight(float2 p, float scalePx, float smoothness) {
+    float2 uv = p / max(scalePx, 12.0);
+    float n1 = valueNoise(uv);
+    float n2 = valueNoise(uv * 2.13 + float2(7.1, 3.7));
+    float detail = lerp(0.38, 0.12, saturate(smoothness));
+    float h = (n1 + n2 * detail) / (1.0 + detail);
+    // Round the tops like water-worn smooth river stones.
+    return smoothstep(0.12, 0.88, h);
+}
+
+float catmullRom(float p0, float p1, float p2, float p3, float t) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    return 0.5 * (
+        (2.0 * p1) +
+        (-p0 + p2) * t +
+        (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 +
+        (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+    );
+}
+
+float evalCurve5(float x, float y0, float4 y14) {
+    float xc = saturate(x) * 4.0;
+    float y1 = y14.x;
+    float y2 = y14.y;
+    float y3 = y14.z;
+    float y4 = y14.w;
+    float outY;
+    if (xc < 1.0) {
+        outY = catmullRom(y0 - (y1 - y0), y0, y1, y2, xc);
+    } else if (xc < 2.0) {
+        outY = catmullRom(y0, y1, y2, y3, xc - 1.0);
+    } else if (xc < 3.0) {
+        outY = catmullRom(y1, y2, y3, y4, xc - 2.0);
+    } else {
+        outY = catmullRom(y2, y3, y4, y4 + (y4 - y3), xc - 3.0);
+    }
+    return saturate(outY);
+}
+
+float3 rgbToHsv(float3 c) {
+    float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    float4 p = lerp(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
+    float4 q = lerp(float4(p.xyw, c.r), float4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    float e = 1.0e-5;
+    return float3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+float3 applyFilterColorPipeline(float3 col, float2 p, float2 pSize) {
+    // 1. Dimming & vignette
+    if (maskParams.y > 0.001 || maskParams.z > 0.001) {
+        float2 nuv = (p / max(pSize, float2(1.0, 1.0))) * 2.0 - 1.0;
+        float vig = saturate(dot(nuv, nuv) * 0.55) * maskParams.z;
+        col *= saturate(1.0 - maskParams.y * 0.72) * saturate(1.0 - vig * 0.65);
+    }
+    // 2. Selective color removal ("滤色"): turn the chosen hue range into grayscale.
+    if (basicColor1.a > 0.001) {
+        float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
+        float3 targetHsv = rgbToHsv(saturate(basicColor1.rgb));
+        if (targetHsv.y < 0.08) {
+            col = lerp(col, float3(luma, luma, luma), saturate(basicColor1.a));
+        } else {
+            float3 pixHsv = rgbToHsv(saturate(col));
+            float dh = min(abs(pixHsv.x - targetHsv.x), 1.0 - abs(pixHsv.x - targetHsv.x));
+            float tol = clamp(lookWeights2.z, 0.05, 0.50);
+            float hueMatch = 1.0 - smoothstep(tol * 0.35, tol, dh);
+            float satGate = smoothstep(0.04, 0.16, pixHsv.y);
+            col = lerp(col, float3(luma, luma, luma), saturate(hueMatch * satGate * basicColor1.a));
+        }
+    }
+    // 3. Temperature, Saturation, Contrast
+    if (abs(basicColor2.z) > 0.002) {
+        float temp = basicColor2.z * 0.14;
+        col.r = saturate(col.r + temp);
+        col.b = saturate(col.b - temp);
+    }
+    if (abs(basicColor2.x - 1.0) > 0.002) {
+        float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
+        col = saturate(lerp(float3(luma, luma, luma), col, basicColor2.x));
+    }
+    if (abs(basicColor2.y - 1.0) > 0.002) {
+        col = saturate((col - 0.5) * basicColor2.y + 0.5);
+    }
+    // 4. Comprehensive iOS-style looks (stackable by weight)
+    if (lookWeights1.x > 0.001) { // Vintage
+        float3 v = float3(
+            dot(col, float3(0.393, 0.769, 0.189)),
+            dot(col, float3(0.349, 0.686, 0.168)),
+            dot(col, float3(0.272, 0.534, 0.131))
+        );
+        v = v * 0.88 + float3(0.06, 0.045, 0.025);
+        col = lerp(col, saturate(v), saturate(lookWeights1.x * 0.65));
+    }
+    if (lookWeights1.y > 0.001) { // Blue Hour
+        float3 bh = col * float3(0.82, 0.94, 1.18) + float3(-0.02, 0.01, 0.07);
+        col = lerp(col, saturate(bh), saturate(lookWeights1.y * 0.70));
+    }
+    if (lookWeights1.z > 0.001) { // Rose Violet
+        float3 rv = col * float3(1.12, 0.88, 1.16) + float3(0.05, 0.0, 0.06);
+        col = lerp(col, saturate(rv), saturate(lookWeights1.z * 0.65));
+    }
+    if (lookWeights1.w > 0.001) { // Warm Gold
+        float3 wg = col * float3(1.14, 1.02, 0.80) + float3(0.03, 0.015, -0.01);
+        col = lerp(col, saturate(wg), saturate(lookWeights1.w * 0.65));
+    }
+    if (lookWeights2.x > 0.001) { // Mono Film
+        float l = dot(col, float3(0.299, 0.587, 0.114));
+        l = smoothstep(0.04, 0.96, l);
+        col = lerp(col, float3(l, l, l), saturate(lookWeights2.x));
+    }
+    if (lookWeights2.y > 0.001) { // Teal Cinema
+        float l = dot(col, float3(0.2126, 0.7152, 0.0722));
+        float3 shadows = float3(0.02, 0.16, 0.19);
+        float3 highs = float3(1.06, 0.86, 0.68);
+        float3 tc = lerp(col * float3(0.76, 1.02, 1.06) + shadows * 0.35, col * highs, smoothstep(0.25, 0.85, l));
+        col = lerp(col, saturate(tc), saturate(lookWeights2.y * 0.75));
+    }
+    // 5. Custom 5-knot cubic Tone Curve (Master + R/G/B)
+    if (maskParams.w > 0.001) {
+        float3 cCurved;
+        cCurved.r = evalCurve5(evalCurve5(col.r, curveMeta.x, curveMaster), curveMeta.y, curveR);
+        cCurved.g = evalCurve5(evalCurve5(col.g, curveMeta.x, curveMaster), curveMeta.z, curveG);
+        cCurved.b = evalCurve5(evalCurve5(col.b, curveMeta.x, curveMaster), curveMeta.w, curveB);
+        col = lerp(col, cCurved, saturate(maskParams.w));
+    }
+    // 6. Optical Mist Haze & frosted grain
+    if (basicColor2.w > 0.001) {
+        float grain = (hash21(p * 0.85) - 0.5) * 0.09 * surfaceFx.x;
+        float3 haze = float3(0.92, 0.95, 0.99);
+        col = saturate(lerp(col, haze, saturate(basicColor2.w * 0.42)) + grain * basicColor2.w);
+    }
+    // 7. Optical Micro-Scratches
+    if (surfaceFx.y > 0.001) {
+        float ca = cos(surfaceFx.w);
+        float sa = sin(surfaceFx.w);
+        float2 rp = float2(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
+        float dens = max(surfaceFx.z, 0.2);
+        float lineA = valueNoise(float2(rp.x * 0.028 * dens, rp.y * 0.95 * dens));
+        float maskA = smoothstep(0.90, 0.99, lineA);
+        float lineB = valueNoise(float2(rp.x * 0.90 * dens + 17.3, rp.y * 0.022 * dens + 5.1));
+        float maskB = smoothstep(0.93, 0.995, lineB);
+        float scratch = max(maskA, maskB * 0.72) * surfaceFx.y;
+        col = lerp(col, float3(1.0, 1.0, 1.0), saturate(scratch * 0.52));
+    }
+    return saturate(col);
 }
 
 float evalRepelPair(
@@ -558,21 +770,78 @@ float4 ps_main(VSOut input) : SV_Target {
         float waveStrength = clamp(optical1.z * 0.55 + 0.55, 0.4, 2.2) * smoothstep(0.0, 0.25, flowCrestAmp);
         waveDeflectPx = float2(-flowSlopeX * 26.0, flowDHdu * 12.0 * flowThickness) * waveStrength;
     }
-    float2 offsetPx = -grad * activeDeflectPx + waveDeflectPx;
+
+    // Volumetric Optical Filters: Mosaic, Pebble Ripple, Macro Convex/Concave Lens
+    float2 volDeflectPx = float2(0.0, 0.0);
+    float volGlint = 0.0;
+    if (volMosaic.x > 0.001) {
+        float cellPx = max(volMosaic.y, 12.0);
+        float2 cellLocal = frac(p / cellPx) * cellPx;
+        float2 cHalf = float2(cellPx * 0.5, cellPx * 0.5);
+        float cellD = roundedRectSdf(cellLocal, cHalf, cHalf, cellPx * 0.08);
+        float cellInside = max(-cellD, 0.0);
+        float cellBevel = max(cellPx * clamp(volMosaic.z, 0.05, 0.5), 2.0);
+        if (cellInside < cellBevel) {
+            float ct = clamp(cellInside / cellBevel, 0.0, 1.0);
+            float2 copt = squircleOptics(ct, volMosaic.w);
+            float cgx = smoothRectSdf(cellLocal + float2(0.75, 0.0), cHalf, cHalf, cellPx * 0.08)
+                      - smoothRectSdf(cellLocal - float2(0.75, 0.0), cHalf, cHalf, cellPx * 0.08);
+            float cgy = smoothRectSdf(cellLocal + float2(0.0, 0.75), cHalf, cHalf, cellPx * 0.08)
+                      - smoothRectSdf(cellLocal - float2(0.0, 0.75), cHalf, cHalf, cellPx * 0.08);
+            float2 cgrad = float2(cgx, cgy) / max(length(float2(cgx, cgy)), 1e-4);
+            volDeflectPx += -cgrad * copt.x * cellBevel * (0.85 + 0.55 * volMosaic.w) * volMosaic.x;
+            float keyDir = max(dot(cgrad, float2(-0.7071, -0.7071)), 0.0);
+            volGlint += keyDir * pow(saturate(1.0 - copt.y), 2.6) * 0.085 * volMosaic.x;
+        }
+        // Smooth pillow glass-brick refraction shifting each tile cleanly without white gridlines.
+        float2 cellCenterShift = (cellLocal - cHalf) * 0.58 * volMosaic.w * volMosaic.x;
+        volDeflectPx -= cellCenterShift;
+    }
+    if (volPebble.x > 0.001) {
+        float sc = max(volPebble.y, 20.0);
+        float sm = volPebble.w;
+        float e = max(sc * 0.025, 1.2);
+        float hL = pebbleHeight(p - float2(e, 0.0), sc, sm);
+        float hR = pebbleHeight(p + float2(e, 0.0), sc, sm);
+        float hD = pebbleHeight(p - float2(0.0, e), sc, sm);
+        float hU = pebbleHeight(p + float2(0.0, e), sc, sm);
+        float2 pGrad = float2(hR - hL, hU - hD) / (2.0 * e);
+        volDeflectPx += pGrad * sc * volPebble.z * 0.42 * volPebble.x;
+        float pebbleSpec = pow(saturate(dot(normalize(float3(-pGrad * 18.0, 1.0)), normalize(float3(-0.55, -0.55, 0.62)))), 14.0);
+        volGlint += pebbleSpec * 0.35 * volPebble.x;
+    }
+    if (volLens.x > 0.001 && abs(volLens.y) > 0.005) {
+        float2 lensCenter = pHalf + float2(volLens.z, volLens.w) * pHalf;
+        float2 farCorner = max(lensCenter, pSize - lensCenter);
+        float maxR = max(length(farCorner), 16.0);
+        float2 lv = p - lensCenter;
+        float rNorm = saturate(length(lv) / maxR);
+        float profile = cos(rNorm * 1.5707963);
+        float radialCurve = 1.0 - rNorm * rNorm;
+        float bend = (0.55 * radialCurve + 0.45 * profile * profile) * volLens.y * volLens.x;
+        volDeflectPx += -lv * (bend * 0.46);
+        volGlint += pow(rNorm, 2.5) * abs(volLens.y) * 0.06 * volLens.x;
+    }
+
+    float2 offsetPx = -grad * activeDeflectPx + waveDeflectPx + volDeflectPx;
     float spread = clamp(activeDispersion * 0.14, 0.0, 1.65);
 
     float3 col;
     bool fastSpectral = optical2.w > 0.5;
-    if (spread > 0.005 && (activeDeflectPx > 0.25 || length(waveDeflectPx) > 0.35)) {
+    if (spread > 0.005 && (activeDeflectPx > 0.25 || length(waveDeflectPx + volDeflectPx) > 0.35)) {
         col = sampleSpectral(screenPos, offsetPx, spread, activeBlur, fastSpectral);
     } else {
         float2 uvG = (screenPos + offsetPx - monitorInfo.xy) / monSize;
         col = fastSpectral ? sampleDesktop5(uvG, activeBlur) : sampleDesktop9(uvG, activeBlur);
     }
 
-    // 4. Subtle crystal tint wash for panel backdrop.
+    // 4. Subtle crystal tint wash + volumetric specular catchlight + filter pipeline.
     float tintA = clamp(activeTintOpacity * 0.30, 0.0, 0.45);
     col = lerp(col, tintColor.rgb, tintA);
+    if (volGlint > 0.002) {
+        col = lerp(col, float3(1.0, 1.0, 1.0), saturate(volGlint));
+    }
+    col = applyFilterColorPipeline(col, p, pSize);
 
     // 4b. Rolling wave-crest specular Fresnel caustic & advancing meniscus lip glint.
     if (flowActive && flowCrestAmp > 0.002) {
@@ -614,7 +883,10 @@ float4 ps_main(VSOut input) : SV_Target {
         }
     }
 
-    // 6. Deforming soft drop shadow outside tile contour.
+    // 6. Deforming soft drop shadow outside tile contour (smoothly faded with flyouts).
+    float tileGlassAlpha = saturate(tileOptical2.w);
+    tileShadow *= tileGlassAlpha;
+    tileAA *= tileGlassAlpha;
     if (tileShadow > 0.001) {
         col *= (1.0 - tileShadow);
     }
@@ -668,7 +940,7 @@ float4 ps_main(VSOut input) : SV_Target {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct GlassParamsCbuf {
+pub(crate) struct GlassParamsCbuf {
     pub panel_rect: [f32; 4],
     pub monitor_info: [f32; 4],
     pub optical1: [f32; 4],
@@ -681,11 +953,25 @@ pub(super) struct GlassParamsCbuf {
     pub drag_params: [f32; 4],
     pub flow_params: [f32; 4],
     pub flow_wave: [f32; 4],
+    pub mask_params: [f32; 4],
+    pub basic_color1: [f32; 4],
+    pub basic_color2: [f32; 4],
+    pub surface_fx: [f32; 4],
+    pub look_weights1: [f32; 4],
+    pub look_weights2: [f32; 4],
+    pub vol_mosaic: [f32; 4],
+    pub vol_pebble: [f32; 4],
+    pub vol_lens: [f32; 4],
+    pub curve_master: [f32; 4],
+    pub curve_meta: [f32; 4],
+    pub curve_r: [f32; 4],
+    pub curve_g: [f32; 4],
+    pub curve_b: [f32; 4],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct TileRectsCbuf {
+pub(crate) struct TileRectsCbuf {
     pub bounds: [[f32; 4]; MAX_GPU_TILES],
     pub meta: [[f32; 4]; MAX_GPU_TILES],
 }
@@ -704,7 +990,7 @@ type D3DCompileFn = unsafe extern "system" fn(
     pp_error_msgs: *mut Option<ID3DBlob>,
 ) -> HRESULT;
 
-pub(super) fn compile_hlsl(entry: &[u8], profile: &[u8]) -> Result<ID3DBlob, String> {
+pub(crate) fn compile_hlsl(entry: &[u8], profile: &[u8]) -> Result<ID3DBlob, String> {
     let module = unsafe { LoadLibraryW(w!("d3dcompiler_47.dll")) }
         .map_err(|e| format!("无法加载 d3dcompiler_47.dll：{e}"))?;
     let proc = unsafe { GetProcAddress(module, s!("D3DCompile")) }
@@ -741,7 +1027,7 @@ pub(super) fn compile_hlsl(entry: &[u8], profile: &[u8]) -> Result<ID3DBlob, Str
     code.ok_or_else(|| "HLSL 编译未返回字节码".to_owned())
 }
 
-pub(super) fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
+pub(crate) fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
     unsafe {
         std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
     }

@@ -63,6 +63,7 @@ pub const WM_APP_SEARCH_INDEX_READY: u32 = WM_APP + 14;
 pub const WM_APP_CHECK_UPDATES: u32 = WM_APP + 40;
 pub const WM_APP_UPDATE_CHECK_DONE: u32 = WM_APP + 41;
 pub const WM_APP_OPEN_CHANGELOG: u32 = WM_APP + 42;
+pub const WM_APP_START_TREE_READY: u32 = crate::start_app_tree::WM_APP_START_TREE_READY;
 pub const WM_APP_COMPOSITOR_DONE: u32 = crate::presenter::compositor_motion::WM_APP_COMPOSITOR_DONE;
 const TIMER_MAINTAIN_DESKTOP: usize = 1;
 const TIMER_ANIMATION: usize = 2;
@@ -339,6 +340,7 @@ unsafe extern "system" fn window_proc(
         | WM_APP_START_TOGGLE
         | WM_APP_OPEN_SEARCH
         | WM_APP_SEARCH_INDEX_READY
+        | WM_APP_START_TREE_READY
         | WM_APP_TOGGLE_MODE
         | WM_APP_SETTINGS_CHANGED
         | WM_APP_SYNC_START_PINS
@@ -789,6 +791,9 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
+            if lparam.0 == hwnd.0 as isize {
+                return LRESULT(0);
+            }
             if app.on_capture_changed() {
                 sync_animation_timers(hwnd, app);
                 schedule_pending_persist(hwnd, app);

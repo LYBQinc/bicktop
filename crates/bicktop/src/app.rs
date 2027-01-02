@@ -6,20 +6,21 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use bicktop_core::{
-    ContextMenuModel, DEFAULT_TILE_SCALE, DesktopTileCandidate, FolderListLayout, FolderSnapshot,
-    GridRect, GroupDragTarget, LIVE_TILE_TRANSITION_MS, ListSortMode, ListViewModel,
-    LiveTileVisual, LoadOutcome, MenuActivation, MenuCommand, MenuEntry, MenuGeometry,
-    MenuSafeTriangle, NAV_FLYOUT_PADDING_DIP, NAV_FLYOUT_ROW_GAP_DIP, NAV_PANEL_ENTER_MS,
-    NAV_PANEL_EXIT_MS, NAV_PANEL_LAYOUT_MS, NAV_POWER_ENTER_MS, NAV_RAIL_HOVER_MS,
-    NAV_RAIL_PRESS_MS, NAV_SEARCH_INPUT_HEIGHT_DIP, NAV_SEARCH_RESULT_ROW_DIP,
-    NAV_VIEW_TRANSITION_MS, PowerCommand, RailItem, RevealItem, RevealTimeline, RunMode,
-    SearchInputState, SearchResults, Settings, SettingsStore, SpatialDirection,
+    AccountCommand, ContextMenuModel, DEFAULT_TILE_SCALE, DesktopTileCandidate, FolderListLayout,
+    FolderSnapshot, GridRect, GroupDragTarget, LIVE_TILE_TRANSITION_MS, ListSortMode,
+    ListViewModel, LiveTileVisual, LoadOutcome, MenuActivation, MenuCommand, MenuEntry,
+    MenuGeometry, MenuSafeTriangle, NAV_FLYOUT_PADDING_DIP, NAV_FLYOUT_ROW_GAP_DIP,
+    NAV_PANEL_ENTER_MS, NAV_PANEL_EXIT_MS, NAV_PANEL_LAYOUT_MS, NAV_POWER_ENTER_MS,
+    NAV_RAIL_EXPANDED_WIDTH_DIP, NAV_RAIL_HOVER_MS, NAV_RAIL_PRESS_MS, NAV_RAIL_WIDTH_DIP,
+    NAV_SEARCH_INPUT_HEIGHT_DIP, NAV_SEARCH_RESULT_ROW_DIP, NAV_VIEW_TRANSITION_MS, PowerCommand,
+    RailItem, RevealItem, RevealTimeline, RunMode, START_APP_TREE_WIDTH_DIP, SearchInputState,
+    SearchResults, Settings, SettingsStore, SpatialDirection, StartAppGroup, StartAppRowKind,
     TILE_CANVAS_BOTTOM_PADDING_DIP, TILE_CANVAS_SIDE_PADDING_DIP, TILE_CANVAS_TOP_PADDING_DIP,
     TILE_COLOR_PRESETS, Tile, TileBoard, TileBoardStore, TileDefaultAction, TileLoadState,
     TileSelection, TileSize, TileSortMode, TileSourceKind, ViewMode, apply_group_drag_target,
-    build_list_view, default_action_for_kind, hit_test_placements, hover_reveal_progress,
-    live_tile_next_wake_ms, live_tile_visual, merge_desktop_tiles, move_search_selection,
-    nav_control_progress, nav_pressed_scale, resize_tiles, resolve_group_drag_target,
+    build_list_view, default_action_for_kind, flatten_start_app_tree, hit_test_placements,
+    hover_reveal_progress, live_tile_next_wake_ms, live_tile_visual, merge_desktop_tiles,
+    move_search_selection, nav_control_progress, nav_pressed_scale, resize_tiles,
     scrollbar_opacity, search_tiles, size_transition::SizeTransitionState, smooth_scroll_is_active,
     submenu_safe_triangle, tile_press_enter_scale, unpin_tile, visible_tile_indices,
 };
@@ -31,8 +32,8 @@ use windows::Win32::Graphics::Gdi::{
     ScreenToClient,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT,
-    VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
+    GetCapture, ReleaseCapture, SetCapture, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, SHOP_FILEPATH, SHObjectProperties, ShellExecuteExW,
@@ -120,6 +121,7 @@ pub enum NavPanel {
     Closed,
     Search,
     Power,
+    Account,
 }
 
 impl NavPanel {
@@ -131,9 +133,9 @@ impl NavPanel {
     #[must_use]
     pub const fn button(self) -> Option<RailItem> {
         match self {
-            Self::Search => Some(RailItem::Search),
             Self::Power => Some(RailItem::Power),
-            Self::Closed => None,
+            Self::Account => Some(RailItem::Account),
+            Self::Search | Self::Closed => None,
         }
     }
 }
@@ -152,6 +154,7 @@ pub enum ShellFocusTarget {
     Rail(RailItem),
     SearchInput,
     PowerRow(usize),
+    AccountRow(usize),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -185,6 +188,11 @@ pub enum ContextMenuTarget {
     TileFolderChild {
         folder_id: String,
         child_index: usize,
+    },
+    StartTreeApp {
+        title: String,
+        target: String,
+        kind: TileSourceKind,
     },
 }
 
@@ -248,6 +256,33 @@ pub fn canvas_scrollbar_geometry(
     })
 }
 
+pub(super) const TILE_DRAG_HOLD_MS: u32 = 200;
+
+/// Acquires mouse capture only if this window does not already own it,
+/// avoiding redundant `SetCapture` calls that trigger synchronous `WM_CAPTURECHANGED`.
+pub(super) fn acquire_window_capture(hwnd: HWND) {
+    if !hwnd.0.is_null() {
+        // SAFETY: hwnd is live on this UI thread.
+        unsafe {
+            if GetCapture() != hwnd {
+                let _ = SetCapture(hwnd);
+            }
+        }
+    }
+}
+
+/// Releases mouse capture only when this window currently owns it.
+pub(super) fn release_window_capture(hwnd: HWND) {
+    if !hwnd.0.is_null() {
+        // SAFETY: hwnd is live on this UI thread.
+        unsafe {
+            if GetCapture() == hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct TilePressState {
     source_index: usize,
@@ -255,6 +290,72 @@ struct TilePressState {
     start_x: i32,
     start_y: i32,
     elapsed_ms: u32,
+    pressed_at: Instant,
+}
+
+impl TilePressState {
+    fn hold_elapsed_ms(&self) -> u32 {
+        let wall_ms = self
+            .pressed_at
+            .elapsed()
+            .as_millis()
+            .min(u128::from(u32::MAX)) as u32;
+        self.elapsed_ms.max(wall_ms)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct FolderChildPressState {
+    folder_id: String,
+    child_index: usize,
+    start_x: i32,
+    start_y: i32,
+    elapsed_ms: u32,
+    pressed_at: Instant,
+}
+
+impl FolderChildPressState {
+    fn hold_elapsed_ms(&self) -> u32 {
+        let wall_ms = self
+            .pressed_at
+            .elapsed()
+            .as_millis()
+            .min(u128::from(u32::MAX)) as u32;
+        self.elapsed_ms.max(wall_ms)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveFolderChildDrag {
+    pub folder_id: String,
+    pub source_child_index: usize,
+    pub pointer_content_dip: (f32, f32),
+    pub grab_offset_dip: (f32, f32),
+    pub size_dip: (f32, f32),
+    pub drop_slot_index: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+struct StartTreePressState {
+    title: String,
+    target: String,
+    kind: TileSourceKind,
+    start_x: i32,
+    start_y: i32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveStartTreeDrag {
+    pub title: String,
+    pub target: String,
+    pub kind: TileSourceKind,
+    pub pointer_x: i32,
+    pub pointer_y: i32,
+    pub over_canvas: bool,
+    pub drop_preview_rect_dip: Option<GridRect>,
+    pub target_group_id: Option<String>,
+    pub target_col: Option<u16>,
+    pub target_row: Option<u16>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -445,16 +546,21 @@ pub struct GridGeometry {
     pub group_gap_dip: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct UiGeometry {
     pub scale: f32,
     pub grid: GridGeometry,
     pub rail_layout: RailLayout,
     pub rail: windows::Win32::Foundation::RECT,
+    pub start_app_tree_bounds: Option<windows::Win32::Foundation::RECT>,
     pub power_button: windows::Win32::Foundation::RECT,
+    #[allow(dead_code)]
+    pub account_button: windows::Win32::Foundation::RECT,
     pub search_panel: windows::Win32::Foundation::RECT,
     pub power_menu: PowerMenuGeometry,
     pub power_panel: windows::Win32::Foundation::RECT,
+    pub account_menu: crate::ui::power_menu::AccountMenuGeometry,
+    pub account_panel: windows::Win32::Foundation::RECT,
     pub list_bounds: windows::Win32::Foundation::RECT,
     pub work_area_bottom: i32,
     pub work_area_height: i32,
@@ -470,6 +576,10 @@ pub struct App {
     pub hovered: Option<usize>,
     pub hovered_group_header: Option<usize>,
     pressed: Option<TilePressState>,
+    pressed_folder_child: Option<FolderChildPressState>,
+    pub active_folder_child_drag: Option<ActiveFolderChildDrag>,
+    pressed_start_tree_drag: Option<StartTreePressState>,
+    pub active_start_tree_drag: Option<ActiveStartTreeDrag>,
     pub active_tile_drag: Option<ActiveTileDrag>,
     pub active_tile_resize: Option<ActiveTileResize>,
     pub active_group_drag: Option<ActiveGroupDrag>,
@@ -595,6 +705,26 @@ pub struct App {
     pub power_selection: usize,
     pub hovered_power_row: Option<usize>,
     pub pressed_power_row: Option<usize>,
+    pub account_selection: usize,
+    pub hovered_account_row: Option<usize>,
+    pub pressed_account_row: Option<usize>,
+    pub rail_hover_dwell_ms: u32,
+    pub rail_expand_progress: f32,
+    pub rail_expanded_target: bool,
+    pub start_app_tree: Vec<StartAppGroup>,
+    pub start_tree_expanded_folders: HashSet<String>,
+    pub start_tree_scroll_dip: f32,
+    pub start_tree_scroll_target_dip: f32,
+    pub hovered_start_tree_row: Option<usize>,
+    pub pressed_start_tree_row: Option<usize>,
+    pub start_tree_hovered: bool,
+    pub start_tree_scrollbar_opacity: f32,
+    pub start_tree_hover_visual_row: Option<usize>,
+    pub start_tree_hover_elapsed_ms: u32,
+    pub start_tree_hover_outgoing_row: Option<usize>,
+    pub start_tree_hover_outgoing_elapsed_ms: u32,
+    pub start_tree_hover_outgoing_start_opacity: f32,
+    pub start_tree_service: crate::start_app_tree::StartAppTreeService,
     pub list_model: ListViewModel,
     pub installed_apps: Vec<bicktop_core::InstalledAppEntry>,
     pub list_sort_open: bool,

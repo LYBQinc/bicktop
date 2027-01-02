@@ -44,10 +44,12 @@ pub struct SettingsRenderState<'a> {
     pub search_query: &'a str,
     pub search_focused: bool,
     pub editing_slider: Option<(SettingsControlId, &'a str)>,
-    pub collapsed_sections: u32,
+    pub expanded_sections: u64,
+    pub recording_hotkey: bool,
     pub presets: &'a [bicktop_core::ConfigPreset],
     pub preset_name_draft: &'a str,
     pub preset_name_focused: bool,
+    pub filter_axis: Option<&'a super::filter_axis::EmbeddedFilterAxisState>,
 }
 
 impl<'a> Drawing<'a> {
@@ -196,7 +198,7 @@ pub fn render_settings_frame(
         state.scroll_dip,
         settings,
         state.search_query,
-        state.collapsed_sections,
+        state.expanded_sections,
         state.presets,
     );
     let _com = ComGuard::new();
@@ -257,13 +259,15 @@ pub fn render_settings_frame(
             &layout,
             settings,
             accent_rgb,
-            state.collapsed_sections,
+            state.expanded_sections,
+            state.recording_hotkey,
             state.hovered,
             state.pressed,
             state.editing_slider,
             state.presets,
             state.preset_name_draft,
             state.preset_name_focused,
+            state.filter_axis,
         );
     }
     unsafe {
@@ -365,15 +369,15 @@ fn draw_navigation(
         let selected = state.search_query.trim().is_empty() && page == layout.page;
         if selected {
             draw.fill_rect(rect, white(0.08));
-            draw.fill_rect(DipRect::new(0.0, rect.y + 6.0, 2.0, 32.0), accent);
+            draw.fill_rect(DipRect::new(0.0, rect.y + 6.0, 2.0, 20.0), accent);
         } else if state.hovered == Some(SettingsControlId::Nav(page)) {
             draw.fill_rect(rect, white(0.04));
         }
-        draw_page_icon(draw, page, rect.x + 20.0, rect.y + 9.0, white(0.92));
+        draw_page_icon(draw, page, rect.x + 20.0, rect.y + 8.0, white(0.92));
         draw.text(
             text,
             page.label(),
-            DipRect::new(rect.x + 56.0, rect.y + 7.0, 160.0, 20.0),
+            DipRect::new(rect.x + 56.0, rect.y + 6.0, 160.0, 20.0),
             14.0,
             if selected {
                 WEIGHT_SEMI_BOLD
@@ -383,13 +387,63 @@ fn draw_navigation(
             white(if selected { 0.96 } else { 0.80 }),
         );
     }
-    if let Some(tray_rect) = layout.control(SettingsControlId::ToggleTrayIcon) {
+    if let Some(upd_rect) = layout.control(SettingsControlId::SidebarCheckUpdates) {
         draw.line(
-            (16.0, tray_rect.y - 12.0),
-            (SETTINGS_NAV_WIDTH_DIP - 16.0, tray_rect.y - 12.0),
+            (16.0, upd_rect.y - 10.0),
+            (SETTINGS_NAV_WIDTH_DIP - 16.0, upd_rect.y - 10.0),
             white(0.10),
             1.0,
         );
+        let hovered = state.hovered == Some(SettingsControlId::SidebarCheckUpdates);
+        let pressed = state.pressed == Some(SettingsControlId::SidebarCheckUpdates);
+        let bg = if pressed {
+            white(0.06)
+        } else if hovered {
+            white(0.12)
+        } else {
+            white(0.05)
+        };
+        draw.rounded(upd_rect, 4.0, bg, Some(white(0.14)));
+        draw.text(
+            text,
+            "检查更新",
+            DipRect::new(
+                upd_rect.x + 12.0,
+                upd_rect.y + 5.0,
+                upd_rect.width - 24.0,
+                18.0,
+            ),
+            12.5,
+            WEIGHT_NORMAL,
+            white(0.90),
+        );
+    }
+    if let Some(ob_rect) = layout.control(SettingsControlId::SidebarOnboarding) {
+        let hovered = state.hovered == Some(SettingsControlId::SidebarOnboarding);
+        let pressed = state.pressed == Some(SettingsControlId::SidebarOnboarding);
+        let bg = if pressed {
+            white(0.06)
+        } else if hovered {
+            white(0.12)
+        } else {
+            white(0.05)
+        };
+        draw.rounded(ob_rect, 4.0, bg, Some(white(0.14)));
+        draw.text(
+            text,
+            "配置与教程",
+            DipRect::new(
+                ob_rect.x + 12.0,
+                ob_rect.y + 5.0,
+                ob_rect.width - 24.0,
+                18.0,
+            ),
+            12.5,
+            WEIGHT_NORMAL,
+            white(0.90),
+        );
+    }
+    if let Some(tray_rect) = layout.control(SettingsControlId::ToggleTrayIcon) {
         let hovered = state.hovered == Some(SettingsControlId::ToggleTrayIcon);
         let pressed = state.pressed == Some(SettingsControlId::ToggleTrayIcon);
         let bg = if pressed {
@@ -410,11 +464,11 @@ fn draw_navigation(
             label,
             DipRect::new(
                 tray_rect.x + 12.0,
-                tray_rect.y + 8.0,
+                tray_rect.y + 5.0,
                 tray_rect.width - 24.0,
-                20.0,
+                18.0,
             ),
-            13.0,
+            12.5,
             WEIGHT_NORMAL,
             white(0.90),
         );
@@ -435,11 +489,11 @@ fn draw_navigation(
             "关闭软件",
             DipRect::new(
                 exit_rect.x + 12.0,
-                exit_rect.y + 8.0,
+                exit_rect.y + 5.0,
                 exit_rect.width - 24.0,
-                20.0,
+                18.0,
             ),
-            13.0,
+            12.5,
             WEIGHT_SEMI_BOLD,
             white(0.95),
         );

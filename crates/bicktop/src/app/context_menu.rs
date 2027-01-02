@@ -351,6 +351,40 @@ impl App {
     }
 
     pub fn show_context_menu(&mut self, x: i32, y: i32) {
+        if let Some(row_idx) = self.start_tree_row_at(x, y) {
+            let (rows, _) = self.start_tree_rows();
+            if let Some(bicktop_core::StartAppRowKind::App { item, .. }) =
+                rows.get(row_idx).map(|r| &r.kind)
+            {
+                let norm = bicktop_core::normalize_target_key(&item.target);
+                let pinned = self
+                    .tile_board
+                    .tiles
+                    .iter()
+                    .any(|t| bicktop_core::normalize_target_key(&t.target) == norm);
+                let entries = build_start_tree_app_context_menu(item.kind, pinned);
+                let scale = self.geometry().scale.max(0.1);
+                self.context_menu_pointer_consumed = false;
+                self.pending_high_surrogate = None;
+                self.closing_context_menu = None;
+                self.context_menu_exit_elapsed_ms = 0;
+                self.context_menu = Some(ContextMenuState {
+                    model: ContextMenuModel::new(entries),
+                    anchor_dip: (x as f32 / scale, y as f32 / scale),
+                    target: ContextMenuTarget::StartTreeApp {
+                        title: item.title.clone(),
+                        target: item.target.clone(),
+                        kind: item.kind,
+                    },
+                    pending_hover: None,
+                    safe_triangle: None,
+                    last_pointer_dip: None,
+                    submenu_leave_started_at: None,
+                    age_ms: 0,
+                });
+                return;
+            }
+        }
         if self.nav_panel.is_open() || self.nav_consumes_pointer(x, y) {
             let _ = self.close_nav_panel();
             return;
@@ -465,6 +499,10 @@ impl App {
         self.hovered_list_tile = None;
         self.hovered_list_header = None;
         self.pressed = None;
+        self.pressed_folder_child = None;
+        self.active_folder_child_drag = None;
+        self.pressed_start_tree_drag = None;
+        self.active_start_tree_drag = None;
         self.pressed_list_tile = None;
         self.active_tile_drag = None;
         self.active_group_drag = None;
@@ -528,6 +566,48 @@ impl App {
             }
             return;
         }
+        if let ContextMenuTarget::StartTreeApp {
+            title,
+            target: app_target,
+            kind,
+        } = &target
+        {
+            match command {
+                MenuCommand::Open => {
+                    self.launch_target_raw(app_target);
+                    if self.run_mode == RunMode::Start && !self.import_mode {
+                        crate::start_mode::request_collapse();
+                    }
+                }
+                MenuCommand::RunAsAdministrator => {
+                    let mut temp =
+                        Tile::new(*kind, app_target.clone(), TileSize::Medium, "default");
+                    temp.title_override = Some(title.clone());
+                    self.run_tile_as_administrator(&temp);
+                }
+                MenuCommand::PinListAppToTiles => {
+                    let cand =
+                        DesktopTileCandidate::new(app_target.clone(), *kind, Some(title.clone()));
+                    let report = merge_desktop_tiles(&mut self.tile_board, &[cand]);
+                    if report.added > 0 {
+                        self.tiles_pending = true;
+                        self.status_text = format!("已固定到磁贴：{title}");
+                        self.status_is_error = false;
+                        self.sync_visible_icons();
+                    }
+                }
+                MenuCommand::OpenLocation => {
+                    self.open_in_explorer(&PathBuf::from(app_target));
+                }
+                MenuCommand::CopyPath => {
+                    super::navigation::copy_text_to_clipboard(self.hwnd, app_target);
+                    self.status_text = format!("已复制路径：{app_target}");
+                    self.status_is_error = false;
+                }
+                _ => {}
+            }
+            return;
+        }
         if let ContextMenuTarget::FolderRow {
             tile_index,
             entry_target,
@@ -543,7 +623,8 @@ impl App {
             ContextMenuTarget::Canvas
             | ContextMenuTarget::Group { .. }
             | ContextMenuTarget::FolderRow { .. }
-            | ContextMenuTarget::TileFolderChild { .. } => None,
+            | ContextMenuTarget::TileFolderChild { .. }
+            | ContextMenuTarget::StartTreeApp { .. } => None,
         };
         match command {
             MenuCommand::Open => {
@@ -630,12 +711,6 @@ impl App {
             MenuCommand::RemoveFromTileFolder => {}
             MenuCommand::ToggleImportMode => {
                 self.import_mode = !self.import_mode;
-                self.status_text = if self.import_mode {
-                    "已进入固定模式：拖入文件不会自动收起，按 Win 键退出".to_owned()
-                } else {
-                    "已退出固定模式".to_owned()
-                };
-                self.status_is_error = false;
             }
             MenuCommand::CreateGroup => {
                 let _ = self.create_empty_group();

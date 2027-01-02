@@ -121,9 +121,13 @@ impl App {
             (self.pointer_y as f32 - grid.grid_top) / scale,
         );
         let source_viewport_origin = (placement.rect.x, placement.rect.y - self.scroll_dip);
+        let start_viewport = (
+            (press.start_x as f32 - grid.grid_left) / scale,
+            (press.start_y as f32 - grid.grid_top) / scale,
+        );
         let grab_offset = (
-            pointer_viewport.0 - source_viewport_origin.0,
-            pointer_viewport.1 - source_viewport_origin.1,
+            (start_viewport.0 - source_viewport_origin.0).clamp(0.0, placement.rect.width),
+            (start_viewport.1 - source_viewport_origin.1).clamp(0.0, placement.rect.height),
         );
         let x_dip = pointer_viewport.0;
         let y_dip = pointer_viewport.1;
@@ -160,11 +164,7 @@ impl App {
         self.hovered = None;
         self.hovered_group_header = None;
         self.hovered_folder_row = None;
-        if !self.hwnd.0.is_null() {
-            // SAFETY: self.hwnd is live on this UI thread while handling a
-            // captured tile drag; capture keeps the release message paired.
-            let _ = unsafe { SetCapture(self.hwnd) };
-        }
+        acquire_window_capture(self.hwnd);
         true
     }
 
@@ -196,17 +196,24 @@ impl App {
         let scale = grid.scale.max(0.1);
         let x_dip = (self.pointer_x as f32 - grid.grid_left) / scale;
         let y_dip = (self.pointer_y as f32 - grid.grid_top) / scale;
-        let layout = grid.grouped_layout(&self.tile_board);
-        resolve_group_drag_target(
-            &layout,
+        bicktop_core::resolve_group_drag_target_for_board(
+            &self.tile_board,
+            grid.columns,
+            grid.canvas_width_dip,
+            grid.tile_gap_dip,
+            grid.group_gap_dip,
             &drag.source_group_id,
             x_dip,
             y_dip,
             self.scroll_dip,
+            drag.target.as_ref(),
         )
     }
 
     pub(super) fn begin_group_drag(&mut self, group_index: usize) -> bool {
+        if self.expanded_tile_folder.is_some() {
+            let _ = self.collapse_tile_folder();
+        }
         let geometry = self.geometry();
         let grid = geometry.grid;
         let layout = grid.grouped_layout(&self.tile_board);
@@ -220,8 +227,18 @@ impl App {
         );
         let x_dip = pointer_viewport_dip.0;
         let y_dip = pointer_viewport_dip.1;
-        let target =
-            resolve_group_drag_target(&layout, &group.group_id, x_dip, y_dip, self.scroll_dip);
+        let target = bicktop_core::resolve_group_drag_target_for_board(
+            &self.tile_board,
+            grid.columns,
+            grid.canvas_width_dip,
+            grid.tile_gap_dip,
+            grid.group_gap_dip,
+            &group.group_id,
+            x_dip,
+            y_dip,
+            self.scroll_dip,
+            None,
+        );
         self.active_group_drag = Some(ActiveGroupDrag {
             source_group_id: group.group_id.clone(),
             pointer_viewport_dip,
@@ -231,11 +248,7 @@ impl App {
         self.hovered_group_header = None;
         self.hovered_folder_row = None;
         self.pressed = None;
-        if !self.hwnd.0.is_null() {
-            // SAFETY: self.hwnd is live on this UI thread while handling a
-            // captured group drag; capture keeps release paired with start.
-            let _ = unsafe { SetCapture(self.hwnd) };
-        }
+        acquire_window_capture(self.hwnd);
         true
     }
 
@@ -261,11 +274,18 @@ impl App {
         let Some(drag) = self.active_group_drag.take() else {
             return false;
         };
+        let before_board = self.tile_board.clone();
         let moved = drag.target.as_ref().is_some_and(|target| {
             apply_group_drag_target(&mut self.tile_board, &drag.source_group_id, target)
         });
         if moved {
-            self.push_undo_snapshot();
+            if self.undo_stack.last() != Some(&before_board) {
+                self.undo_stack.push(before_board);
+                if self.undo_stack.len() > 15 {
+                    self.undo_stack.remove(0);
+                }
+                self.redo_stack.clear();
+            }
             self.tile_board.groups = self.tile_board.groups.clone();
             self.hovered = None;
             self.hovered_group_header = None;
@@ -273,11 +293,7 @@ impl App {
             self.tiles_pending = true;
             self.refresh_visible_folder_snapshots();
         }
-        if !self.hwnd.0.is_null() {
-            // SAFETY: Capture was acquired by begin_group_drag on this UI
-            // thread and active state was cleared first, making release safe.
-            let _ = unsafe { ReleaseCapture() };
-        }
+        release_window_capture(self.hwnd);
         true
     }
 
@@ -384,12 +400,7 @@ impl App {
             }
         }
         self.begin_drag_settle(&drag);
-        if !self.hwnd.0.is_null() {
-            // SAFETY: Capture was acquired by begin_tile_drag_from_press on
-            // this UI thread and the active-drag state was cleared first, so
-            // the resulting WM_CAPTURECHANGED cannot commit twice.
-            let _ = unsafe { ReleaseCapture() };
-        }
+        release_window_capture(self.hwnd);
         true
     }
 
@@ -397,9 +408,15 @@ impl App {
         let mut changed = false;
         let had_capture = self.dragging_canvas_scrollbar.is_some()
             || self.dragging_folder_scrollbar.is_some()
+            || self.pressed.is_some()
+            || self.pressed_folder_child.is_some()
+            || self.active_folder_child_drag.is_some()
+            || self.pressed_start_tree_drag.is_some()
+            || self.active_start_tree_drag.is_some()
             || self.active_tile_drag.is_some()
             || self.active_tile_resize.is_some()
             || self.active_group_drag.is_some()
+            || self.pending_group_drag.is_some()
             || self.active_marquee.is_some()
             || self.pending_marquee.is_some();
         if self.active_marquee.take().is_some() || self.pending_marquee.take().is_some() {
@@ -422,6 +439,20 @@ impl App {
         }
         if self.pressed.take().is_some() {
             self.rebound = None;
+            changed = true;
+        }
+        if self.pressed_folder_child.take().is_some() {
+            changed = true;
+        }
+        if self.active_folder_child_drag.take().is_some() {
+            self.clear_regular_status();
+            changed = true;
+        }
+        if self.pressed_start_tree_drag.take().is_some() {
+            changed = true;
+        }
+        if self.active_start_tree_drag.take().is_some() {
+            self.clear_regular_status();
             changed = true;
         }
         if self.dragging_canvas_scrollbar.take().is_some() {
@@ -447,10 +478,8 @@ impl App {
         if self.pressed_list_tile.take().is_some() {
             changed = true;
         }
-        if release_capture && had_capture && !self.hwnd.0.is_null() {
-            // SAFETY: A pointer gesture above acquired capture on this UI
-            // thread; state was cleared first so the notification is idempotent.
-            let _ = unsafe { ReleaseCapture() };
+        if release_capture && had_capture {
+            release_window_capture(self.hwnd);
         }
         changed
     }

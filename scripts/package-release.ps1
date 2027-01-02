@@ -35,16 +35,20 @@ function Remove-WorkspacePath([string]$Path, [string]$AllowedRoot) {
 
 if (-not $SkipBuild) {
     $cargo = Resolve-Cargo
+    Write-Host 'Building release bicktop_tap.dll'
+    & $cargo build --release -p bicktop-tap --locked
+    if ($LASTEXITCODE -ne 0) { throw 'bicktop-tap release build failed.' }
     Write-Host 'Building release binary'
     & $cargo build --release -p bicktop --locked
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
 }
 
 $exeSource = Join-Path $repoRoot 'target\release\bicktop.exe'
+$tapSource = Join-Path $repoRoot 'target\release\bicktop_tap.dll'
 $readme = Join-Path $repoRoot 'README.md'
 $architecture = Join-Path $repoRoot 'docs\ARCHITECTURE.md'
 $notices = Join-Path $repoRoot 'THIRD_PARTY_NOTICES.md'
-foreach ($required in @($exeSource, $readme, $architecture, $notices)) {
+foreach ($required in @($exeSource, $tapSource, $readme, $architecture, $notices)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Missing release input: $required" }
 }
 
@@ -60,6 +64,7 @@ if (Test-Path -LiteralPath $zipHashPath) { Remove-WorkspacePath $zipHashPath $di
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
 Copy-Item -LiteralPath $exeSource -Destination (Join-Path $stage 'bicktop.exe')
+Copy-Item -LiteralPath $tapSource -Destination (Join-Path $stage 'bicktop_tap.dll')
 Copy-Item -LiteralPath $readme -Destination (Join-Path $stage 'README.md')
 Copy-Item -LiteralPath $notices -Destination (Join-Path $stage 'THIRD_PARTY_NOTICES.md')
 Copy-Item -LiteralPath $architecture -Destination (Join-Path $stage 'ARCHITECTURE.md')
@@ -74,23 +79,25 @@ try {
     Remove-Item -LiteralPath $selfTestPath -Force -ErrorAction SilentlyContinue
 }
 
-$allowed = @('bicktop.exe', 'README.md', 'THIRD_PARTY_NOTICES.md', 'ARCHITECTURE.md')
+$allowed = @('bicktop.exe', 'bicktop_tap.dll', 'README.md', 'THIRD_PARTY_NOTICES.md', 'ARCHITECTURE.md')
 $unexpected = Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object Name -notin $allowed
 if ($unexpected) { throw "Unexpected file found in package: $($unexpected.Name -join ', ')" }
 
+$stagePrefix = [IO.Path]::GetFullPath($stage).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
 $checksumLines = Get-ChildItem -LiteralPath $stage -Recurse -File |
     Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
     Sort-Object FullName |
     ForEach-Object {
-        $relative = [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\', '/')
+        $relative = [IO.Path]::GetFullPath($_.FullName).Substring($stagePrefix.Length).Replace('\', '/')
         $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $relative"
     }
-Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Value $checksumLines -Encoding utf8NoBOM
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[IO.File]::WriteAllLines((Join-Path $stage 'SHA256SUMS.txt'), [string[]]$checksumLines, $utf8NoBom)
 
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -CompressionLevel Optimal
 $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-Set-Content -LiteralPath $zipHashPath -Value "$zipHash  $packageName.zip" -Encoding utf8NoBOM
+[IO.File]::WriteAllText($zipHashPath, "$zipHash  $packageName.zip`n", $utf8NoBom)
 
 [pscustomobject]@{
     Package = $stage

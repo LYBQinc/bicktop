@@ -22,10 +22,12 @@ use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
-    GetWindowRect, IDC_ARROW, IsWindow, KillTimer, LoadCursorW, PostMessageW, RegisterClassW,
-    SW_SHOWNORMAL, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, WM_APP, WM_CLOSE,
-    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
-    WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_DLGMODALFRAME, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU,
+    GetWindowRect, IDC_ARROW, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW,
+    RegisterClassW, SPI_GETWORKAREA, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_DLGMODALFRAME,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU,
 };
 use windows::core::{PCWSTR, w};
 
@@ -34,8 +36,8 @@ use crate::gfx::d2d::RenderSurface;
 use crate::gfx::text::{HAlign, TextRenderer, TextStyle, VAlign, WEIGHT_NORMAL, WEIGHT_SEMI_BOLD};
 use crate::updater::{
     CURRENT_VERSION, RELEASES_PAGE_URL, ReleaseInfo, UpdateCheckOutcome, clear_pending_changelog,
-    download_file_with_progress, launch_downloaded_updater, load_changelog_for_current_version,
-    save_pending_changelog,
+    download_file_with_progress, is_same_version, launch_downloaded_updater,
+    load_changelog_for_current_version, save_pending_changelog,
 };
 
 use super::onboarding_demos::draw_step3_cards;
@@ -44,7 +46,9 @@ use super::tile_color_dialog::blit_bgra;
 const CLASS_NAME: PCWSTR = w!("Bicktop.UpdateDialog");
 const WIDTH_DIP: f32 = 620.0;
 const HEIGHT_DIP: f32 = 656.0;
+const COMPACT_HEIGHT_DIP: f32 = 296.0;
 const FOOTER_Y: f32 = 594.0;
+const COMPACT_FOOTER_Y: f32 = 238.0;
 
 const TIMER_DEMO_ANIM: usize = 1;
 const DEMO_FRAME_MS: u32 = 33;
@@ -58,10 +62,34 @@ const CHECK_NO_CHANGELOG: (f32, f32, f32, f32) = (28.0, 574.0, 272.0, 24.0);
 const CHECK_NO_TUTORIAL: (f32, f32, f32, f32) = (28.0, 602.0, 272.0, 24.0);
 const BTN_LATER: (f32, f32, f32, f32) = (28.0, FOOTER_Y, 84.0, 34.0);
 const CHECK_AVAIL_POPUP: (f32, f32, f32, f32) = (124.0, FOOTER_Y + 4.0, 192.0, 26.0);
-const CHECK_UPTODATE_POPUP: (f32, f32, f32, f32) = (28.0, FOOTER_Y + 4.0, 260.0, 26.0);
 const BTN_SECONDARY: (f32, f32, f32, f32) = (324.0, FOOTER_Y, 134.0, 34.0);
 const BTN_PRIMARY: (f32, f32, f32, f32) = (468.0, FOOTER_Y, 124.0, 34.0);
-const BTN_CENTER_SINGLE: (f32, f32, f32, f32) = (468.0, FOOTER_Y, 124.0, 34.0);
+
+fn mode_height_dip(mode: &Mode) -> f32 {
+    match mode {
+        Mode::UpdateCheck(UpdateCheckOutcome::UpToDate { .. })
+        | Mode::UpdateCheck(UpdateCheckOutcome::Failed(_)) => COMPACT_HEIGHT_DIP,
+        Mode::UpdateCheck(UpdateCheckOutcome::Available(_)) | Mode::WhatsNew { .. } => HEIGHT_DIP,
+    }
+}
+
+fn mode_footer_y(mode: &Mode) -> f32 {
+    match mode {
+        Mode::UpdateCheck(UpdateCheckOutcome::UpToDate { .. })
+        | Mode::UpdateCheck(UpdateCheckOutcome::Failed(_)) => COMPACT_FOOTER_Y,
+        Mode::UpdateCheck(UpdateCheckOutcome::Available(_)) | Mode::WhatsNew { .. } => FOOTER_Y,
+    }
+}
+
+fn rect_secondary(fy: f32) -> (f32, f32, f32, f32) {
+    (324.0, fy, 134.0, 34.0)
+}
+fn rect_primary(fy: f32) -> (f32, f32, f32, f32) {
+    (468.0, fy, 124.0, 34.0)
+}
+fn rect_uptodate_check(fy: f32) -> (f32, f32, f32, f32) {
+    (28.0, fy + 4.0, 260.0, 26.0)
+}
 
 enum Mode {
     UpdateCheck(UpdateCheckOutcome),
@@ -112,6 +140,15 @@ struct State {
 
 thread_local! {
     static ACTIVE_HWND: RefCell<isize> = const { RefCell::new(0) };
+}
+
+pub(crate) fn window_handle() -> Option<HWND> {
+    let raw = ACTIVE_HWND.with(|s| *s.borrow());
+    if raw == 0 {
+        return None;
+    }
+    let hwnd = HWND(raw as *mut c_void);
+    unsafe { IsWindow(Some(hwnd)).as_bool() }.then_some(hwnd)
 }
 
 pub fn close_all() {
@@ -182,26 +219,15 @@ fn open_inner(
     };
     unsafe { RegisterClassW(&wc) };
 
-    let dpi = unsafe { GetDpiForWindow(parent) }.max(96);
+    let settings_owner = super::settings_window::active_hwnd();
+    let anchor_hwnd = settings_owner.unwrap_or(parent);
+    let dpi = unsafe { GetDpiForWindow(anchor_hwnd) }.max(96);
     let scale = dpi as f32 / 96.0;
-    let mut outer = RECT {
-        left: 0,
-        top: 0,
-        right: (WIDTH_DIP * scale).round() as i32,
-        bottom: (HEIGHT_DIP * scale).round() as i32,
-    };
+    let height_dip = mode_height_dip(&mode);
     let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     let ex_style = WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME;
-    let _ = unsafe { AdjustWindowRectExForDpi(&mut outer, style, false, ex_style, dpi) };
-    let (w, h) = (outer.right - outer.left, outer.bottom - outer.top);
-    let mut pr = RECT::default();
-    let _ = unsafe { GetWindowRect(parent, &mut pr) };
-    let mut x = pr.left + ((pr.right - pr.left) - w) / 2;
-    let mut y = pr.top + ((pr.bottom - pr.top) - h) / 2;
-    if pr.right - pr.left < 100 {
-        x = 260;
-        y = 100;
-    }
+    let (w, h) = adjusted_outer_size(WIDTH_DIP, height_dip, scale, style, ex_style, dpi);
+    let (x, y) = centered_work_area_pos(anchor_hwnd, w, h);
 
     let raw_ptr = Box::into_raw(Box::new(State {
         hwnd: HWND::default(),
@@ -225,11 +251,11 @@ fn open_inner(
             CLASS_NAME,
             PCWSTR(title_w.as_ptr()),
             style,
-            x.max(40),
-            y.max(40),
+            x,
+            y,
             w,
             h,
-            None,
+            settings_owner,
             None,
             Some(hinst),
             Some(raw_ptr.cast()),
@@ -438,7 +464,15 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_KEYDOWN => {
-            if wparam.0 as u16 == 0x1B {
+            let vk = wparam.0 as u16;
+            if vk == 0x1B
+                || (vk == 0x0D
+                    && matches!(
+                        state.mode,
+                        Mode::UpdateCheck(UpdateCheckOutcome::UpToDate { .. })
+                            | Mode::UpdateCheck(UpdateCheckOutcome::Failed(_))
+                    ))
+            {
                 handle_close(state);
             }
             LRESULT(0)
@@ -580,28 +614,31 @@ fn handle_click(state: &mut State, x: f32, y: f32) {
             }
         }
         2 => {
-            if hit(CHECK_UPTODATE_POPUP, x, y) {
+            let fy = mode_footer_y(&state.mode);
+            if hit(rect_uptodate_check(fy), x, y) {
                 state.settings.show_changelog_after_update =
                     !state.settings.show_changelog_after_update;
                 save_settings_and_notify(state);
-            } else if hit(BTN_SECONDARY, x, y) {
+            } else if hit(rect_secondary(fy), x, y) {
                 state.mode = Mode::WhatsNew {
                     page: 0,
                     notes: load_changelog_for_current_version(),
                     allow_tutorial_tab: true,
                 };
                 state.scroll_dip = 0.0;
+                resize_dialog_for_mode(state);
                 sync_demo_timer(state);
-            } else if hit(BTN_CENTER_SINGLE, x, y) {
+            } else if hit(rect_primary(fy), x, y) {
                 unsafe {
                     let _ = DestroyWindow(state.hwnd);
                 }
             }
         }
         _ => {
-            if hit(BTN_SECONDARY, x, y) {
+            let fy = mode_footer_y(&state.mode);
+            if hit(rect_secondary(fy), x, y) {
                 open_url(state.hwnd, RELEASES_PAGE_URL);
-            } else if hit(BTN_CENTER_SINGLE, x, y) {
+            } else if hit(rect_primary(fy), x, y) {
                 unsafe {
                     let _ = DestroyWindow(state.hwnd);
                 }
@@ -1078,15 +1115,24 @@ fn paint(state: &mut State) -> Result<(), String> {
             );
         }
         Mode::UpdateCheck(UpdateCheckOutcome::UpToDate { latest }) => {
+            let fy = mode_footer_y(&state.mode);
+            let check_rect = rect_uptodate_check(fy);
+            let sec_rect = rect_secondary(fy);
+            let pri_rect = rect_primary(fy);
+            let status_msg = if is_same_version(latest, CURRENT_VERSION) {
+                format!("Bicktop v{CURRENT_VERSION} 已是最新版本")
+            } else {
+                format!("当前版本 v{CURRENT_VERSION} 已是最新（正式版最新 v{latest}）")
+            };
             draw_text(
                 "当前已是最新版本",
-                (28.0, 24.0, 560.0, 32.0),
+                (28.0, 22.0, 560.0, 32.0),
                 21.0,
                 WEIGHT_SEMI_BOLD,
                 rgba(255, 255, 255, 0.96),
             );
             draw_round(
-                (28.0, 96.0, 564.0, 140.0),
+                (28.0, 74.0, 564.0, 140.0),
                 8.0,
                 rgba(32, 36, 44, 1.0),
                 Some(rgba(255, 255, 255, 0.12)),
@@ -1095,7 +1141,7 @@ fn paint(state: &mut State) -> Result<(), String> {
                 brush.SetColor(&accent);
                 target.FillEllipse(
                     &D2D1_ELLIPSE {
-                        point: Vector2::new(72.0 * s, 166.0 * s),
+                        point: Vector2::new(72.0 * s, 144.0 * s),
                         radiusX: 22.0 * s,
                         radiusY: 22.0 * s,
                     },
@@ -1104,90 +1150,93 @@ fn paint(state: &mut State) -> Result<(), String> {
             }
             draw_center(
                 "✓",
-                (50.0, 144.0, 44.0, 44.0),
+                (50.0, 122.0, 44.0, 44.0),
                 20.0,
                 WEIGHT_SEMI_BOLD,
                 rgba(255, 255, 255, 1.0),
             );
             draw_text(
-                &format!("Bicktop v{CURRENT_VERSION} 已是最新（远程最新 v{latest}）"),
-                (112.0, 142.0, 456.0, 26.0),
+                &status_msg,
+                (112.0, 120.0, 456.0, 26.0),
                 14.5,
                 WEIGHT_SEMI_BOLD,
                 rgba(255, 255, 255, 0.94),
             );
             draw_text(
                 "你可以随时在下方查看当前版本的更新日志与手势教程。",
-                (112.0, 174.0, 456.0, 24.0),
+                (112.0, 152.0, 456.0, 24.0),
                 12.5,
                 WEIGHT_NORMAL,
                 rgba(255, 255, 255, 0.68),
             );
             draw_checkbox(
-                CHECK_UPTODATE_POPUP,
+                check_rect,
                 state.settings.show_changelog_after_update,
                 "更新后自动弹出更新窗口",
             );
             draw_round(
-                BTN_SECONDARY,
+                sec_rect,
                 4.0,
                 rgba(44, 48, 56, 1.0),
                 Some(rgba(255, 255, 255, 0.16)),
             );
             draw_center(
                 "查看更新日志",
-                BTN_SECONDARY,
+                sec_rect,
                 12.8,
                 WEIGHT_NORMAL,
                 rgba(255, 255, 255, 0.90),
             );
-            draw_round(BTN_CENTER_SINGLE, 4.0, accent, None);
+            draw_round(pri_rect, 4.0, accent, None);
             draw_center(
                 "确定",
-                BTN_CENTER_SINGLE,
+                pri_rect,
                 12.8,
                 WEIGHT_SEMI_BOLD,
                 rgba(255, 255, 255, 1.0),
             );
         }
         Mode::UpdateCheck(UpdateCheckOutcome::Failed(err)) => {
+            let fy = mode_footer_y(&state.mode);
+            let sec_rect = rect_secondary(fy);
+            let pri_rect = rect_primary(fy);
             draw_text(
                 "检查更新失败",
-                (28.0, 24.0, 560.0, 32.0),
+                (28.0, 22.0, 560.0, 32.0),
                 21.0,
                 WEIGHT_SEMI_BOLD,
                 rgba(255, 255, 255, 0.96),
             );
             draw_round(
-                (28.0, 96.0, 564.0, 150.0),
+                (28.0, 74.0, 564.0, 140.0),
                 8.0,
                 rgba(38, 32, 34, 1.0),
                 Some(rgba(232, 92, 78, 0.45)),
             );
             draw_text(
                 err,
-                (48.0, 126.0, 524.0, 96.0),
+                (48.0, 100.0, 524.0, 92.0),
                 13.5,
                 WEIGHT_NORMAL,
                 rgba(255, 210, 206, 0.92),
             );
             draw_round(
-                BTN_SECONDARY,
+                sec_rect,
                 4.0,
                 rgba(44, 48, 56, 1.0),
                 Some(rgba(255, 255, 255, 0.16)),
             );
             draw_center(
                 "打开发布页",
-                BTN_SECONDARY,
+                sec_rect,
                 12.8,
                 WEIGHT_NORMAL,
                 rgba(255, 255, 255, 0.90),
             );
-            draw_round(BTN_CENTER_SINGLE, 4.0, accent, None);
+            draw_round(pri_rect, 4.0, accent, None);
             draw_center(
                 "关闭",
-                BTN_CENTER_SINGLE,
+                pri_rect,
                 12.8,
                 WEIGHT_SEMI_BOLD,
                 rgba(255, 255, 255, 1.0),
@@ -1198,4 +1247,113 @@ fn paint(state: &mut State) -> Result<(), String> {
     let pixels = surface.finish()?;
     blit_bgra(state.hwnd, width, height, &pixels);
     Ok(())
+}
+
+fn work_area_rect() -> RECT {
+    let mut area = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&mut area as *mut RECT).cast()),
+            Default::default(),
+        );
+    }
+    area
+}
+
+fn adjusted_outer_size(
+    width_dip: f32,
+    height_dip: f32,
+    scale: f32,
+    style: windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE,
+    ex_style: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE,
+    dpi: u32,
+) -> (i32, i32) {
+    let mut outer = RECT {
+        left: 0,
+        top: 0,
+        right: (width_dip * scale).round() as i32,
+        bottom: (height_dip * scale).round() as i32,
+    };
+    let _ = unsafe { AdjustWindowRectExForDpi(&mut outer, style, false, ex_style, dpi) };
+    (outer.right - outer.left, outer.bottom - outer.top)
+}
+
+fn centered_work_area_pos(anchor_hwnd: HWND, w: i32, h: i32) -> (i32, i32) {
+    let area = work_area_rect();
+    let mut pr = RECT::default();
+    let use_anchor = !anchor_hwnd.0.is_null()
+        && unsafe { IsWindowVisible(anchor_hwnd).as_bool() }
+        && unsafe { GetWindowRect(anchor_hwnd, &mut pr) }.is_ok()
+        && (pr.right - pr.left) >= 120
+        && (pr.bottom - pr.top) >= 120;
+    let raw_x = if use_anchor {
+        pr.left + ((pr.right - pr.left) - w) / 2
+    } else {
+        area.left + ((area.right - area.left) - w) / 2
+    };
+    let raw_y = if use_anchor {
+        pr.top + ((pr.bottom - pr.top) - h) / 2
+    } else {
+        area.top + ((area.bottom - area.top) - h) / 2
+    };
+    let x = raw_x.clamp(area.left + 8, (area.right - w - 8).max(area.left + 8));
+    let y = raw_y.clamp(area.top + 8, (area.bottom - h - 8).max(area.top + 8));
+    (x, y)
+}
+
+fn resize_dialog_for_mode(state: &mut State) {
+    let dpi = unsafe { GetDpiForWindow(state.hwnd) }.max(96);
+    let scale = dpi as f32 / 96.0;
+    let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    let ex_style = WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME;
+    let (w, h) = adjusted_outer_size(
+        WIDTH_DIP,
+        mode_height_dip(&state.mode),
+        scale,
+        style,
+        ex_style,
+        dpi,
+    );
+    let (x, y) = centered_work_area_pos(state.hwnd, w, h);
+    state.surface = None;
+    unsafe {
+        let _ = SetWindowPos(state.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_dialog_layout_fits_uptodate_and_failed_modes() {
+        let up = Mode::UpdateCheck(UpdateCheckOutcome::UpToDate {
+            latest: CURRENT_VERSION.to_owned(),
+        });
+        assert_eq!(mode_height_dip(&up), COMPACT_HEIGHT_DIP);
+        assert_eq!(mode_footer_y(&up), COMPACT_FOOTER_Y);
+        assert!(
+            rect_primary(COMPACT_FOOTER_Y).1 + rect_primary(COMPACT_FOOTER_Y).3
+                < COMPACT_HEIGHT_DIP
+        );
+
+        let avail = Mode::UpdateCheck(UpdateCheckOutcome::Available(ReleaseInfo {
+            version: "9.9.9".to_owned(),
+            tag_name: "v9.9.9".to_owned(),
+            title: "test".to_owned(),
+            notes: "notes".to_owned(),
+            html_url: RELEASES_PAGE_URL.to_owned(),
+            setup_url: None,
+            setup_size: 0,
+        }));
+        assert_eq!(mode_height_dip(&avail), HEIGHT_DIP);
+        assert_eq!(mode_footer_y(&avail), FOOTER_Y);
+    }
 }

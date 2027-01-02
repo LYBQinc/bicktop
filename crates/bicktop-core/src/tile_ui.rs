@@ -538,7 +538,17 @@ pub fn apply_expanded_tile_folder(
 
     let inner_pad = 8.0_f32;
     let header_h = 28.0_f32;
-    let mut child_placements = pack_with_gap(&folder.folder_children, layout.columns, gap);
+    let normalized_children: Vec<Tile> = folder
+        .folder_children
+        .iter()
+        .cloned()
+        .map(|mut c| {
+            c.grid_col = None;
+            c.grid_row = None;
+            c
+        })
+        .collect();
+    let mut child_placements = pack_with_gap(&normalized_children, layout.columns, gap);
     let child_max_bottom = child_placements
         .iter()
         .map(|p| p.rect.y + p.rect.height)
@@ -1751,6 +1761,124 @@ pub fn resolve_group_drag_target(
         group_id: target.group_id.clone(),
         after,
     })
+}
+
+/// Resolve a group drag by simulating every possible insertion order under
+/// `pack_grouped_with_metrics` (shortest-column waterfall) and picking the
+/// target whose ACTUAL landing rectangle sits closest to the pointer.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn resolve_group_drag_target_for_board(
+    board: &TileBoard,
+    group_units: u16,
+    canvas_width_dip: f32,
+    tile_gap_dip: f32,
+    group_gap_dip: f32,
+    source_group_id: &str,
+    x_dip: f32,
+    y_dip: f32,
+    scroll_dip: f32,
+    previous_target: Option<&GroupDragTarget>,
+) -> Option<GroupDragTarget> {
+    if !x_dip.is_finite() || !y_dip.is_finite() || !scroll_dip.is_finite() {
+        return None;
+    }
+    let group_count = board.groups.len();
+    if group_count < 2 {
+        return None;
+    }
+    let source_index = board
+        .groups
+        .iter()
+        .position(|group| group.id == source_group_id)?;
+    let local_y = y_dip + scroll_dip;
+
+    let remaining_groups: Vec<&TileGroup> = board
+        .groups
+        .iter()
+        .filter(|g| g.id != source_group_id)
+        .collect();
+
+    let prev_pos = previous_target
+        .and_then(|t| {
+            remaining_groups
+                .iter()
+                .position(|g| g.id == t.group_id)
+                .map(|idx| if t.after { idx + 1 } else { idx })
+        })
+        .unwrap_or(source_index);
+
+    let mut best_pos = source_index;
+    let mut best_cost = f32::INFINITY;
+    let mut prev_cost = f32::INFINITY;
+
+    for pos in 0..group_count {
+        let mut candidate = board.clone();
+        let moved = candidate.groups.remove(source_index);
+        candidate.groups.insert(pos, moved);
+        let cand_layout = pack_grouped_with_metrics(
+            &candidate,
+            group_units,
+            canvas_width_dip,
+            tile_gap_dip,
+            group_gap_dip,
+        );
+        let Some(band) = cand_layout
+            .groups
+            .iter()
+            .find(|g| g.group_id == source_group_id)
+        else {
+            continue;
+        };
+        let rect = band.header_rect;
+        let band_bottom = if band.collapsed {
+            rect.y + rect.height
+        } else {
+            band.content_bottom.max(rect.y + rect.height)
+        };
+        let dx = if x_dip < rect.x {
+            rect.x - x_dip
+        } else if x_dip > rect.x + rect.width {
+            x_dip - (rect.x + rect.width)
+        } else {
+            0.0
+        };
+        let dy_body = if local_y < rect.y {
+            rect.y - local_y
+        } else if local_y > band_bottom {
+            local_y - band_bottom
+        } else {
+            0.0
+        };
+        let dy_header = (local_y - (rect.y + rect.height * 0.5)).abs();
+        let dx_center = (x_dip - (rect.x + rect.width * 0.5)).abs();
+        let cost = dx * 4.0 + dy_body * 2.0 + dy_header * 0.35 + dx_center * 0.05;
+        if pos == prev_pos {
+            prev_cost = cost;
+        }
+        if cost < best_cost {
+            best_cost = cost;
+            best_pos = pos;
+        }
+    }
+
+    if prev_cost <= best_cost + 8.0 {
+        best_pos = prev_pos;
+    }
+    if best_pos == source_index {
+        return None;
+    }
+    if best_pos == 0 {
+        Some(GroupDragTarget {
+            group_id: remaining_groups[0].id.clone(),
+            after: false,
+        })
+    } else {
+        Some(GroupDragTarget {
+            group_id: remaining_groups[best_pos - 1].id.clone(),
+            after: true,
+        })
+    }
 }
 
 /// Reorder whole groups while leaving tile membership and stable IDs intact.
@@ -2966,6 +3094,178 @@ mod tests {
         .expect("lower target");
         assert!(!upper.after, "upper half of tall group must insert before");
         assert!(lower.after, "lower half of tall group must insert after");
+    }
+
+    #[test]
+    fn group_drag_for_board_matches_actual_waterfall_landing_column() {
+        let mut board = TileBoard {
+            groups: vec![
+                TileGroup {
+                    id: "g1".to_owned(),
+                    title: "G1".to_owned(),
+                    collapsed: false,
+                },
+                TileGroup {
+                    id: "g2".to_owned(),
+                    title: "G2".to_owned(),
+                    collapsed: false,
+                },
+            ],
+            ..TileBoard::default()
+        };
+        for i in 0..2 {
+            board.tiles.push(Tile::new(
+                TileSourceKind::File,
+                format!("C:\\g1\\{i}.txt"),
+                TileSize::Medium,
+                "g1",
+            ));
+            board.tiles.push(Tile::new(
+                TileSourceKind::File,
+                format!("C:\\g2\\{i}.txt"),
+                TileSize::Medium,
+                "g2",
+            ));
+        }
+        // Wide canvas puts g1 in column 0 and g2 in column 1 side by side.
+        let layout = pack_grouped_with_metrics(&board, 6, 960.0, 4.0, 24.0);
+        let g2 = layout
+            .groups
+            .iter()
+            .find(|g| g.group_id == "g2")
+            .expect("g2");
+        let target = resolve_group_drag_target_for_board(
+            &board,
+            6,
+            960.0,
+            4.0,
+            24.0,
+            "g1",
+            g2.header_rect.x + g2.header_rect.width * 0.5,
+            g2.header_rect.y + 12.0,
+            0.0,
+            None,
+        )
+        .expect("dragging g1 onto g2 header in column 1 must move g1");
+        let mut reordered = board.clone();
+        assert!(apply_group_drag_target(&mut reordered, "g1", &target));
+        let next_layout = pack_grouped_with_metrics(&reordered, 6, 960.0, 4.0, 24.0);
+        let landed = next_layout
+            .groups
+            .iter()
+            .find(|g| g.group_id == "g1")
+            .expect("landed g1");
+        assert!(
+            (landed.header_rect.x - g2.header_rect.x).abs() < 1.0,
+            "g1 should land in column 1, got x={} vs {}",
+            landed.header_rect.x,
+            g2.header_rect.x
+        );
+    }
+
+    #[test]
+    fn group_drag_for_board_hits_all_four_quadrants_of_2x2_waterfall() {
+        let mut board = TileBoard {
+            groups: ["g1", "g2", "g3", "g4"]
+                .into_iter()
+                .map(|id| TileGroup {
+                    id: id.to_owned(),
+                    title: id.to_owned(),
+                    collapsed: false,
+                })
+                .collect(),
+            ..TileBoard::default()
+        };
+        for gid in ["g1", "g2", "g3", "g4"] {
+            for i in 0..4 {
+                board.tiles.push(Tile::new(
+                    TileSourceKind::File,
+                    format!("C:\\{gid}\\{i}.txt"),
+                    TileSize::Medium,
+                    gid,
+                ));
+            }
+        }
+        let base = pack_grouped_with_metrics(&board, 6, 960.0, 4.0, 24.0);
+        for slot in &base.groups {
+            let cx = slot.header_rect.x + slot.header_rect.width * 0.5;
+            let cy = (slot.header_rect.y + slot.content_bottom) * 0.5;
+            let target = resolve_group_drag_target_for_board(
+                &board, 6, 960.0, 4.0, 24.0, "g1", cx, cy, 0.0, None,
+            );
+            let mut candidate = board.clone();
+            if let Some(t) = target.as_ref() {
+                let _ = apply_group_drag_target(&mut candidate, "g1", t);
+            }
+            let landed_layout = pack_grouped_with_metrics(&candidate, 6, 960.0, 4.0, 24.0);
+            let landed = landed_layout
+                .groups
+                .iter()
+                .find(|g| g.group_id == "g1")
+                .expect("g1");
+            assert!(
+                (landed.header_rect.x - slot.header_rect.x).abs() < 1.0
+                    && (landed.header_rect.y - slot.header_rect.y).abs() < 1.0,
+                "for slot {} expected ({}, {}), got ({}, {})",
+                slot.group_id,
+                slot.header_rect.x,
+                slot.header_rect.y,
+                landed.header_rect.x,
+                landed.header_rect.y
+            );
+        }
+    }
+
+    #[test]
+    fn merged_folder_children_swap_visual_positions_on_reorder() {
+        let mut a = Tile::new(
+            TileSourceKind::File,
+            "C:\\a.txt",
+            TileSize::Medium,
+            DESKTOP_GROUP_ID,
+        );
+        a.grid_col = Some(2);
+        a.grid_row = Some(1);
+        let mut b = Tile::new(
+            TileSourceKind::File,
+            "C:\\b.txt",
+            TileSize::Medium,
+            DESKTOP_GROUP_ID,
+        );
+        b.grid_col = Some(0);
+        b.grid_row = Some(0);
+        let mut board = TileBoard {
+            tiles: vec![a, b],
+            ..TileBoard::default()
+        };
+        let folder_id = board
+            .merge_tiles_into_folder(1, 0)
+            .expect("merge into folder");
+        let mut layout_before = pack_grouped(&board, 6, 600.0);
+        apply_expanded_tile_folder(&mut layout_before, &board, &folder_id, 1.0, 4.0);
+        let drawer_before = layout_before.expanded_folder.expect("drawer before");
+        let x0_before = drawer_before.child_placements[0].rect.x;
+        let x1_before = drawer_before.child_placements[1].rect.x;
+        assert!(
+            x0_before < x1_before,
+            "first child should sit left of second"
+        );
+
+        assert!(board.reorder_folder_child(&folder_id, 0, 1));
+        let mut layout_after = pack_grouped(&board, 6, 600.0);
+        apply_expanded_tile_folder(&mut layout_after, &board, &folder_id, 1.0, 4.0);
+        let folder = board
+            .tiles
+            .iter()
+            .find(|t| t.id == folder_id)
+            .expect("folder");
+        assert!(folder.folder_children[0].target.ends_with("b.txt"));
+        assert!(folder.folder_children[0].grid_col.is_none());
+        let drawer_after = layout_after.expanded_folder.expect("drawer after");
+        assert!(
+            drawer_after.child_placements[0].rect.x < drawer_after.child_placements[1].rect.x,
+            "reordered child 0 (b.txt) must occupy the left slot"
+        );
     }
 
     #[test]

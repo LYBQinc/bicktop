@@ -55,8 +55,10 @@ pub(crate) struct BackdropMaterial {
     pub tile_blur_sigma: f32,
     pub tile_glare_intensity: f32,
     pub tile_tint_opacity: f32,
+    pub tile_glass_alpha: f32,
     pub tile_lenses: Vec<TileLensRect>,
     pub drag_glass: Option<DragGlassLens>,
+    pub compiled_filters: bicktop_core::CompiledGlassFilters,
 }
 
 /// Exact signed distance to a centered rounded rectangle.

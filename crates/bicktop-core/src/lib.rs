@@ -8,6 +8,7 @@ pub mod collation;
 pub mod color_picker;
 pub mod context_menu;
 pub mod folder_list;
+pub mod glass_filters;
 pub mod layout;
 pub mod list_view;
 pub mod navigation;
@@ -15,6 +16,7 @@ pub mod run_mode;
 pub mod search;
 pub mod settings;
 pub mod size_transition;
+pub mod start_app_tree;
 pub mod start_pins;
 pub mod system_search;
 pub mod system_settings_catalog;
@@ -58,6 +60,10 @@ pub use folder_list::{
     FOLDER_LIST_SCROLLBAR_MIN_THUMB_DIP, FOLDER_LIST_SCROLLBAR_WIDTH_DIP,
     FOLDER_LIST_SIDE_PADDING_DIP, FolderListLayout,
 };
+pub use glass_filters::{
+    CompiledGlassFilters, DEFAULT_IDENTITY_CURVE, GlassFilterCategory, GlassFilterKind,
+    GlassFilterLayer, GlassFilterStack, MAX_GLASS_FILTER_LAYERS, WindowCornerMask,
+};
 pub use layout::Rect;
 pub use list_view::{
     InstalledAppEntry, LIST_SORT_MODES, LetterIndexItem, ListCategory, ListEntryLayout,
@@ -66,12 +72,14 @@ pub use list_view::{
     layout_list_view, time_bucket,
 };
 pub use navigation::{
-    PowerCommand, PowerDispatch, RailItem, RailRect, SearchInputState, TileDefaultAction, ViewMode,
-    default_action_for_kind, move_search_selection, rail_item_rect, select_power_command,
+    AccountCommand, NAV_RAIL_EXPANDED_WIDTH_DIP, PowerCommand, PowerDispatch, RailItem, RailRect,
+    START_APP_TREE_WIDTH_DIP, SearchInputState, TileDefaultAction, ViewMode,
+    default_action_for_kind, move_search_selection, rail_item_rect, rail_item_rects_for_config,
+    select_power_command,
 };
 pub use run_mode::{
-    AnimationRefreshMode, ContextMenuScope, RunMode, StartAnchor, StartAnimation, StartHotkey,
-    clamp_start_size,
+    AnimationRefreshMode, ContextMenuScope, CustomHotkey, LeftRailConfig, RunMode, StartAnchor,
+    StartAnimation, StartHotkey, clamp_start_size,
 };
 pub use search::{
     SEARCH_RECENT_LIMIT, SearchBucket, SearchEntry, SearchGroup, SearchResults,
@@ -107,6 +115,11 @@ pub use settings::{
     parse_settings_bytes,
 };
 pub use size_transition::{SizeTransitionState, SizeTransitionVisual};
+pub use start_app_tree::{
+    START_APP_FOLDER_HEIGHT_DIP, START_APP_GROUP_HEADER_HEIGHT_DIP, START_APP_ITEM_HEIGHT_DIP,
+    START_APP_RECENT_ITEM_HEIGHT_DIP, StartAppGroup, StartAppItem, StartAppNode, StartAppRow,
+    StartAppRowKind, build_start_app_tree, flatten_start_app_tree,
+};
 pub use start_pins::{
     START_PINS_GROUP_ID, START_PINS_GROUP_TITLE, StartPinSyncReport, StartPinnedItem,
     parse_start_layout, start_pin_stable_id, sync_start_pinned_tiles,
@@ -141,6 +154,7 @@ pub use tile_ui::{
     assign_tile_group, hit_test_placements, pack_grouped, pack_grouped_preserving_bands,
     pack_grouped_with_metrics, preset_or_accent, reorder_tile, resize_tiles, resolve_drag_target,
     resolve_free_drag_target, resolve_free_drag_target_with_options, resolve_group_drag_target,
-    spatial_neighbor, unpin_tile, visible_tile_indices, visual_tile_order,
+    resolve_group_drag_target_for_board, spatial_neighbor, unpin_tile, visible_tile_indices,
+    visual_tile_order,
 };
 pub use tiles::{TileEntry, TileKind};

@@ -247,8 +247,61 @@ impl App {
                 }
             }
         }
+        self.append_start_tree_icon_requests(&mut requests);
         self.append_sys_search_icon_requests(&mut requests);
         requests
+    }
+
+    fn append_start_tree_icon_requests(&self, requests: &mut Vec<IconRequestSpec>) {
+        if self.view_mode != ViewMode::Tiles || self.start_app_tree.is_empty() {
+            return;
+        }
+        let geometry = self.geometry();
+        let Some(bounds) = geometry.start_app_tree_bounds else {
+            return;
+        };
+        let scale = geometry.scale.max(0.1);
+        let view_h_dip = (bounds.bottom - bounds.top).max(0) as f32 / scale;
+        let scroll_min = self
+            .start_tree_scroll_dip
+            .min(self.start_tree_scroll_target_dip)
+            .max(0.0);
+        let scroll_max = self
+            .start_tree_scroll_dip
+            .max(self.start_tree_scroll_target_dip)
+            .max(0.0);
+        let min_y = scroll_min - 240.0;
+        let max_y = scroll_max + view_h_dip + 240.0;
+        let bucket = icon_pixel_bucket(24.0, self.scale);
+        let (rows, _) = self.start_tree_rows();
+        for row in rows {
+            if row.y_dip + row.height_dip < min_y || row.y_dip > max_y {
+                continue;
+            }
+            if let StartAppRowKind::App { item, .. } = row.kind {
+                requests.push(IconRequestSpec::new(&item.target, item.kind, bucket));
+            }
+        }
+    }
+
+    /// Smooth [0..1] opacity multiplier for Liquid Glass tile lenses when a
+    /// Start Menu flyout (`Account`, `Power`, `Search`) opens or closes.
+    #[must_use]
+    pub fn tile_glass_alpha(&self) -> f32 {
+        let alpha = if self.nav_panel.is_open() {
+            1.0 - bicktop_core::nav_panel_enter_opacity(
+                self.nav_panel_elapsed_ms,
+                self.nav_panel_duration_ms,
+            )
+        } else if self.closing_nav_panel.is_some() {
+            1.0 - bicktop_core::nav_panel_exit_opacity(
+                self.nav_panel_elapsed_ms,
+                self.nav_panel_duration_ms,
+            )
+        } else {
+            1.0
+        };
+        alpha.clamp(0.0, 1.0)
     }
 
     #[must_use]
@@ -258,7 +311,7 @@ impl App {
 
     #[cfg(test)]
     pub(super) fn advance_animation_timelines(&mut self, raw_delta_ms: u32) -> bool {
-        self.advance_animation_timelines_f64(f64::from(raw_delta_ms) / 1000.0, raw_delta_ms)
+        self.advance_animation_timelines_inner(f64::from(raw_delta_ms) / 1000.0, raw_delta_ms, None)
     }
 
     pub(super) fn consume_raw_clock_secs(&mut self, now: Instant) -> (f64, u32) {
@@ -300,6 +353,10 @@ impl App {
             && self.tile_folder_expand_elapsed_ms >= self.tile_folder_expand_duration_ms
             && !self.needs_icon_animation()
             && self.pressed.is_none()
+            && self.pressed_folder_child.is_none()
+            && self.active_folder_child_drag.is_none()
+            && self.pressed_start_tree_drag.is_none()
+            && self.active_start_tree_drag.is_none()
             && self.active_tile_drag.is_none()
             && self.active_group_drag.is_none()
             && self.tile_drag_settle.is_none()
@@ -348,6 +405,18 @@ impl App {
             && !(self.nav_press_outgoing_item.is_some()
                 && self.nav_press_outgoing_elapsed_ms
                     < self.scaled_animation_duration(NAV_RAIL_PRESS_MS))
+            && !smooth_scroll_is_active(
+                self.start_tree_scroll_dip,
+                self.start_tree_scroll_target_dip,
+            )
+            && !(self.start_tree_hovered && self.start_tree_scrollbar_opacity < 0.999)
+            && !(!self.start_tree_hovered && self.start_tree_scrollbar_opacity > 0.001)
+            && !(self.animation_scale() > 0.0
+                && self.start_tree_hover_visual_row != self.hovered_start_tree_row)
+            && !(self.start_tree_hover_visual_row.is_some()
+                && self.start_tree_hover_elapsed_ms
+                    < self.scaled_animation_duration(bicktop_core::tile_ui::HOVER_REVEAL_MS))
+            && self.start_tree_hover_outgoing_row.is_none()
             && !smooth_scroll_is_active(self.list_scroll_dip, self.list_scroll_target_dip)
     }
 
@@ -367,7 +436,7 @@ impl App {
 
     #[must_use]
     pub fn geometry(&self) -> UiGeometry {
-        let mut geometry = geometry::compute_geometry_with_gaps(
+        let mut geometry = geometry::compute_geometry_full(
             (self.width, self.height),
             self.scale,
             self.settings.group_units,
@@ -376,6 +445,9 @@ impl App {
             self.settings.group_gap_dip,
             (self.work_area_bottom, self.work_area_height),
             self.run_mode,
+            &self.settings.left_rail,
+            self.rail_expand_progress,
+            self.view_mode,
         );
         geometry.resize_search_panel(self.search_panel_height_dip);
         geometry

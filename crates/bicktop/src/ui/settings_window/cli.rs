@@ -15,6 +15,7 @@ pub fn write_settings_page_png(
     page: SettingsPage,
     scroll_dip: f32,
     effect: Option<BackgroundEffect>,
+    expanded_sections: u64,
 ) -> Result<(), String> {
     let mut settings = Settings::default();
     if let Some(effect) = effect {
@@ -30,6 +31,7 @@ pub fn write_settings_page_png(
         1.0,
         SettingsRenderState {
             scroll_dip,
+            expanded_sections,
             ..SettingsRenderState::default()
         },
     )?;
@@ -38,6 +40,21 @@ pub fn write_settings_page_png(
 
 pub fn run_png_cli_from_args() -> Option<Result<(), String>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(argument) = args
+        .iter()
+        .position(|value| value == "--render-filter-axis-png")
+    {
+        let path = args
+            .get(argument + 1)
+            .filter(|value| !value.starts_with("--"))
+            .map(PathBuf::from);
+        let Some(path) = path else {
+            return Some(Err("--render-filter-axis-png 需要一个输出路径".to_owned()));
+        };
+        return Some(super::filter_axis::render_standalone_png(&path).map(|()| {
+            println!("已写出滤镜轴 PNG：{}", path.display());
+        }));
+    }
     if let Some(argument) = args
         .iter()
         .position(|value| value == "--render-color-picker-png")
@@ -97,9 +114,14 @@ pub fn run_png_cli_from_args() -> Option<Result<(), String>> {
         },
         None => None,
     };
+    let expanded_sections = if args.iter().any(|a| a == "--expanded") {
+        u64::MAX
+    } else {
+        0
+    };
     let path = path.expect("validated above");
     Some(
-        write_settings_page_png(&path, page, scroll_dip, effect).map(|()| {
+        write_settings_page_png(&path, page, scroll_dip, effect, expanded_sections).map(|()| {
             println!(
                 "已写出设置页 PNG：{} page={} class=Bicktop.Settings",
                 path.display(),

@@ -55,6 +55,7 @@ pub(crate) const NAV_FLYOUT: D2D1_COLOR_F = rgb_color(NAV_FLYOUT_RGB);
 pub(crate) const NAV_OUTLINE: D2D1_COLOR_F = rgb_color(NAV_OUTLINE_RGB);
 pub(crate) const NAV_ICON: D2D1_COLOR_F = rgb_color(NAV_ICON_RGB);
 pub(crate) const NAV_MUTED: D2D1_COLOR_F = rgb_color(NAV_MUTED_RGB);
+#[allow(dead_code)]
 pub(crate) const NAV_PRESSED: D2D1_COLOR_F = rgb_color(NAV_PRESSED_RGB);
 pub(crate) const NAV_FOCUS: D2D1_COLOR_F = rgb_color(NAV_FOCUS_RGB);
 pub(crate) const NAV_LIST_SURFACE: D2D1_COLOR_F = rgb_color(NAV_LIST_SURFACE_RGB);

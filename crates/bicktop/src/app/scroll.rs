@@ -28,6 +28,16 @@ impl App {
         self.list_scroll_dip = self.list_scroll_dip.clamp(0.0, list_max);
         self.list_scroll_target_dip = self.list_scroll_target_dip.clamp(0.0, list_max);
 
+        let tree_max = self.start_tree_max_scroll_dip();
+        if !self.start_tree_scroll_dip.is_finite() {
+            self.start_tree_scroll_dip = 0.0;
+        }
+        if !self.start_tree_scroll_target_dip.is_finite() {
+            self.start_tree_scroll_target_dip = self.start_tree_scroll_dip;
+        }
+        self.start_tree_scroll_dip = self.start_tree_scroll_dip.clamp(0.0, tree_max);
+        self.start_tree_scroll_target_dip = self.start_tree_scroll_target_dip.clamp(0.0, tree_max);
+
         let layouts = self.folder_list_layouts();
         let mut retained = HashSet::with_capacity(layouts.len());
         for (key, layout) in layouts {

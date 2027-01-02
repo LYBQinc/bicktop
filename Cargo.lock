@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "bicktop"
-version = "3.2.1"
+version = "4.0.0-beta.1"
 dependencies = [
  "bicktop-core",
  "serde",
@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "bicktop-core"
-version = "3.2.1"
+version = "4.0.0-beta.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "bicktop-installer"
-version = "3.2.1"
+version = "4.0.0-beta.1"
 dependencies = [
  "bicktop-core",
  "windows",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "bicktop-tap"
-version = "3.2.1"
+version = "4.0.0-beta.1"
 dependencies = [
  "windows",
  "windows-core",

@@ -65,10 +65,12 @@ pub(crate) fn foreground_belongs_to_settings(parent: HWND) -> bool {
     let root_owner = unsafe { GetAncestor(foreground, GA_ROOTOWNER) };
     let settings = SETTINGS_HWND.with(Cell::get);
     let picker = super::color_picker::window_handle();
+    let update = crate::ui::update_dialog::window_handle();
     [
         Some(parent),
         (settings != 0).then_some(HWND(settings as *mut c_void)),
         picker,
+        update,
     ]
     .into_iter()
     .flatten()
@@ -331,6 +333,25 @@ fn open_or_activate_for_page(
     Ok(())
 }
 
+pub(crate) fn active_hwnd() -> Option<HWND> {
+    let raw = SETTINGS_HWND.with(Cell::get);
+    if raw == 0 {
+        return None;
+    }
+    let hwnd = HWND(raw as *mut c_void);
+    unsafe { IsWindow(Some(hwnd)).as_bool() }.then_some(hwnd)
+}
+
+pub(crate) fn restore_title_if_open() {
+    let Some(hwnd) = active_hwnd() else {
+        return;
+    };
+    if let Some(raw) = SettingsWindowState::pointer(hwnd) {
+        let state = unsafe { &*raw };
+        state.update_title();
+    }
+}
+
 pub(crate) fn destroy_all() {
     picker::close_all();
     let existing = SETTINGS_HWND.with(Cell::get);
@@ -518,9 +539,11 @@ unsafe extern "system" fn settings_window_proc(
                         y as f32 / scale,
                         &mut state.settings,
                     );
-                    state.set_visual(state.control_at(x, y), None);
+                    let pressed = state.pressed;
+                    state.set_visual(state.control_at(x, y), pressed);
                 } else {
-                    state.set_visual(state.control_at(x, y), None);
+                    let pressed = state.pressed;
+                    state.set_visual(state.control_at(x, y), pressed);
                 }
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
@@ -536,6 +559,8 @@ unsafe extern "system" fn settings_window_proc(
                 if let Some(slider) = target {
                     let _ = state.reset_slider(slider);
                     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                } else {
+                    handle_lbutton_down(state, hwnd, x, y);
                 }
             }
             LRESULT(0)
@@ -576,52 +601,7 @@ unsafe extern "system" fn settings_window_proc(
             let (x, y) = unpack_xy(lparam);
             if let Some(raw) = SettingsWindowState::pointer(hwnd) {
                 let state = unsafe { &mut *raw };
-                if let Some(layout) = state.layout()
-                    && let Some(bounds) = layout.control(SettingsControlId::FilterAxisStudio)
-                {
-                    let scale = layout.scale.max(0.5);
-                    let (xd, yd) = (x as f32 / scale, y as f32 / scale);
-                    if bounds.contains(xd, yd) {
-                        state.commit_slider_edit();
-                        let (changed, persist, capture) =
-                            state
-                                .filter_axis
-                                .on_lbutton_down(bounds, xd, yd, &mut state.settings);
-                        if persist {
-                            state.save_and_notify();
-                        }
-                        if capture {
-                            let _ = unsafe { SetCapture(hwnd) };
-                        }
-                        if changed {
-                            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
-                        }
-                        return LRESULT(0);
-                    }
-                }
-                if let Some(slider) = state.slider_value_at(x, y) {
-                    state.begin_slider_edit(slider);
-                    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
-                    return LRESULT(0);
-                }
-                state.commit_slider_edit();
-                let id = state.control_at(x, y);
-                if id != Some(SettingsControlId::SearchBox) {
-                    state.search_focused = false;
-                }
-                if id != Some(SettingsControlId::PresetNameInput) {
-                    state.preset_name_focused = false;
-                }
-                if id != Some(SettingsControlId::HotkeyRecorder) {
-                    state.recording_hotkey = false;
-                }
-                state.set_visual(id, id);
-                state.active_slider = id.filter(|id| id.is_slider());
-                if let Some(slider) = state.active_slider {
-                    state.set_slider_value(slider, x);
-                    let _ = unsafe { SetCapture(hwnd) };
-                }
-                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                handle_lbutton_down(state, hwnd, x, y);
             }
             LRESULT(0)
         }
@@ -875,6 +855,9 @@ unsafe extern "system" fn settings_window_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
+            if lparam.0 == hwnd.0 as isize {
+                return LRESULT(0);
+            }
             if let Some(raw) = SettingsWindowState::pointer(hwnd) {
                 let state = unsafe { &mut *raw };
                 state.set_visual(state.hovered, None);
@@ -911,6 +894,59 @@ unsafe extern "system" fn settings_window_proc(
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
+}
+
+fn handle_lbutton_down(state: &mut SettingsWindowState, hwnd: HWND, x: i32, y: i32) {
+    if let Some(layout) = state.layout()
+        && let Some(bounds) = layout.control(SettingsControlId::FilterAxisStudio)
+    {
+        let scale = layout.scale.max(0.5);
+        let (xd, yd) = (x as f32 / scale, y as f32 / scale);
+        if bounds.contains(xd, yd) {
+            state.commit_slider_edit();
+            let (changed, persist, capture) =
+                state
+                    .filter_axis
+                    .on_lbutton_down(bounds, xd, yd, &mut state.settings);
+            if persist {
+                state.save_and_notify();
+            }
+            if capture && unsafe { GetCapture() } != hwnd {
+                let _ = unsafe { SetCapture(hwnd) };
+            }
+            if changed {
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            }
+            return;
+        }
+    }
+    if let Some(slider) = state.slider_value_at(x, y) {
+        state.begin_slider_edit(slider);
+        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+        return;
+    }
+    state.commit_slider_edit();
+    let id = state.control_at(x, y);
+    if id != Some(SettingsControlId::SearchBox) {
+        state.search_focused = false;
+    }
+    if id != Some(SettingsControlId::PresetNameInput) {
+        state.preset_name_focused = false;
+    }
+    if id != Some(SettingsControlId::HotkeyRecorder) {
+        state.recording_hotkey = false;
+    }
+    state.set_visual(id, id);
+    state.active_slider = id.filter(|id| id.is_slider());
+    if let Some(slider) = state.active_slider {
+        state.set_slider_value(slider, x);
+        if unsafe { GetCapture() } != hwnd {
+            let _ = unsafe { SetCapture(hwnd) };
+        }
+    } else if id.is_some() && unsafe { GetCapture() } != hwnd {
+        let _ = unsafe { SetCapture(hwnd) };
+    }
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
 }
 
 fn unpack_xy(lparam: LPARAM) -> (i32, i32) {

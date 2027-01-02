@@ -483,6 +483,7 @@ impl SettingsWindowState {
                 self.save_and_notify();
             }
             SettingsControlId::CheckForUpdates => {
+                self.set_title("Bicktop 设置 · 正在检查更新...");
                 self.post_parent(crate::window::WM_APP_CHECK_UPDATES);
             }
             SettingsControlId::OpenChangelog => {
@@ -499,6 +500,7 @@ impl SettingsWindowState {
                 self.save_and_notify();
             }
             SettingsControlId::SidebarCheckUpdates => {
+                self.set_title("Bicktop 设置 · 正在检查更新...");
                 self.post_parent(crate::window::WM_APP_CHECK_UPDATES);
             }
             SettingsControlId::SidebarOnboarding => {

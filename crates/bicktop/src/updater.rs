@@ -66,6 +66,7 @@ struct PendingChangelog {
 }
 
 static CHECK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static MANUAL_REQUESTED: AtomicBool = AtomicBool::new(false);
 static PENDING_RESULT: OnceLock<Mutex<Option<(bool, UpdateCheckOutcome)>>> = OnceLock::new();
 
 fn result_slot() -> &'static Mutex<Option<(bool, UpdateCheckOutcome)>> {
@@ -153,6 +154,17 @@ fn cmp_prerelease(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
             }
         }
     }
+}
+
+#[must_use]
+pub fn is_same_version(a: &str, b: &str) -> bool {
+    matches!(
+        (
+            parse_semver_with_prerelease(a),
+            parse_semver_with_prerelease(b),
+        ),
+        (Some(va), Some(vb)) if va == vb
+    )
 }
 
 #[must_use]
@@ -285,6 +297,9 @@ pub fn parse_github_release_json(json: &str) -> Result<ReleaseInfo, String> {
 }
 
 pub fn start_check_async(parent_hwnd: HWND, manual: bool) {
+    if manual {
+        MANUAL_REQUESTED.store(true, Ordering::Release);
+    }
     if CHECK_IN_FLIGHT.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -306,8 +321,12 @@ pub fn start_check_async(parent_hwnd: HWND, manual: bool) {
                 }
                 Err(err) => UpdateCheckOutcome::Failed(err),
             };
+            let is_manual = manual || MANUAL_REQUESTED.swap(false, Ordering::AcqRel);
+            if manual {
+                MANUAL_REQUESTED.store(false, Ordering::Release);
+            }
             if let Ok(mut guard) = result_slot().lock() {
-                *guard = Some((manual, outcome));
+                *guard = Some((is_manual, outcome));
             }
             CHECK_IN_FLIGHT.store(false, Ordering::Release);
             if notify != 0 {
@@ -712,5 +731,18 @@ mod tests {
         s.show_changelog_after_update = true;
         s.last_seen_version = CURRENT_VERSION.to_owned();
         assert!(!should_show_post_update_whats_new(&s));
+    }
+
+    #[test]
+    fn same_version_and_manual_promotion_flag_work() {
+        assert!(is_same_version("v4.0.0-alpha.1", "4.0.0-alpha.1"));
+        assert!(!is_same_version("4.0.0-alpha.1", "4.0.0"));
+        assert!(!is_same_version("3.9.0", "4.0.0"));
+
+        MANUAL_REQUESTED.store(false, Ordering::Release);
+        MANUAL_REQUESTED.store(true, Ordering::Release);
+        let promoted = false || MANUAL_REQUESTED.swap(false, Ordering::AcqRel);
+        assert!(promoted);
+        assert!(!MANUAL_REQUESTED.load(Ordering::Acquire));
     }
 }

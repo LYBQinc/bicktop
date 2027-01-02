@@ -39,6 +39,7 @@ pub(super) fn try_handle(
             Some(LRESULT(0))
         }
         WM_APP_UPDATE_CHECK_DONE => {
+            crate::ui::settings_window::restore_title_if_open();
             if let Some((manual, outcome)) = crate::updater::take_check_result()
                 && (manual || matches!(outcome, crate::updater::UpdateCheckOutcome::Available(_)))
                 && let Err(error) = crate::ui::update_dialog::open_update_check(

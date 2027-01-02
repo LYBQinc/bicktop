@@ -180,40 +180,47 @@ pub fn encode_ico(sizes: &[u32]) -> Vec<u8> {
 
     for &size in sizes {
         let top_down = render_app_badge_bgra(size);
-        let mask_row_bytes = size.div_ceil(32) * 4;
-        let pixel_bytes = size as usize * size as usize * 4;
-        let mask_bytes = mask_row_bytes as usize * size as usize;
-        let total = 40 + pixel_bytes + mask_bytes;
+        let payload = if size >= 64
+            && let Ok(png) = crate::gfx::offscreen::encode_png_bytes(size, size, &top_down)
+        {
+            png
+        } else {
+            let mask_row_bytes = size.div_ceil(32) * 4;
+            let pixel_bytes = size as usize * size as usize * 4;
+            let mask_bytes = mask_row_bytes as usize * size as usize;
+            let total = 40 + pixel_bytes + mask_bytes;
 
-        let mut bmp = Vec::with_capacity(total);
-        // BITMAPINFOHEADER (height doubled for XOR + AND masks in ICO format)
-        bmp.extend_from_slice(&40_u32.to_le_bytes());
-        bmp.extend_from_slice(&(size as i32).to_le_bytes());
-        bmp.extend_from_slice(&((size * 2) as i32).to_le_bytes());
-        bmp.extend_from_slice(&1_u16.to_le_bytes()); // planes
-        bmp.extend_from_slice(&32_u16.to_le_bytes()); // bit count
-        bmp.extend_from_slice(&0_u32.to_le_bytes()); // BI_RGB
-        bmp.extend_from_slice(&((pixel_bytes + mask_bytes) as u32).to_le_bytes());
-        bmp.extend_from_slice(&[0_u8; 16]);
+            let mut bmp = Vec::with_capacity(total);
+            // BITMAPINFOHEADER (height doubled for XOR + AND masks in ICO format)
+            bmp.extend_from_slice(&40_u32.to_le_bytes());
+            bmp.extend_from_slice(&(size as i32).to_le_bytes());
+            bmp.extend_from_slice(&((size * 2) as i32).to_le_bytes());
+            bmp.extend_from_slice(&1_u16.to_le_bytes()); // planes
+            bmp.extend_from_slice(&32_u16.to_le_bytes()); // bit count
+            bmp.extend_from_slice(&0_u32.to_le_bytes()); // BI_RGB
+            bmp.extend_from_slice(&((pixel_bytes + mask_bytes) as u32).to_le_bytes());
+            bmp.extend_from_slice(&[0_u8; 16]);
 
-        // BMP rows are stored bottom-up.
-        let row_bytes = size as usize * 4;
-        for y in (0..size as usize).rev() {
-            let start = y * row_bytes;
-            bmp.extend_from_slice(&top_down[start..start + row_bytes]);
-        }
-        // Bottom-up 1-bit AND mask (bit=1 where transparent, MSB-first, 4-byte padded rows).
-        let mask_start = bmp.len();
-        bmp.resize(mask_start + mask_bytes, 0);
-        for (dst_row, y) in (0..size as usize).rev().enumerate() {
-            let row_out = mask_start + dst_row * mask_row_bytes as usize;
-            let row_in = y * row_bytes;
-            for x in 0..size as usize {
-                if top_down[row_in + x * 4 + 3] == 0 {
-                    bmp[row_out + x / 8] |= 1_u8 << (7 - (x % 8));
+            // BMP rows are stored bottom-up.
+            let row_bytes = size as usize * 4;
+            for y in (0..size as usize).rev() {
+                let start = y * row_bytes;
+                bmp.extend_from_slice(&top_down[start..start + row_bytes]);
+            }
+            // Bottom-up 1-bit AND mask (bit=1 where transparent, MSB-first, 4-byte padded rows).
+            let mask_start = bmp.len();
+            bmp.resize(mask_start + mask_bytes, 0);
+            for (dst_row, y) in (0..size as usize).rev().enumerate() {
+                let row_out = mask_start + dst_row * mask_row_bytes as usize;
+                let row_in = y * row_bytes;
+                for x in 0..size as usize {
+                    if top_down[row_in + x * 4 + 3] == 0 {
+                        bmp[row_out + x / 8] |= 1_u8 << (7 - (x % 8));
+                    }
                 }
             }
-        }
+            bmp
+        };
 
         let dim_byte = if size >= 256 { 0_u8 } else { size as u8 };
         out.push(dim_byte); // width
@@ -222,11 +229,11 @@ pub fn encode_ico(sizes: &[u32]) -> Vec<u8> {
         out.push(0); // reserved
         out.extend_from_slice(&1_u16.to_le_bytes()); // planes
         out.extend_from_slice(&32_u16.to_le_bytes()); // bpp
-        out.extend_from_slice(&(bmp.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         out.extend_from_slice(&offset.to_le_bytes());
 
-        offset += bmp.len() as u32;
-        payloads.push(bmp);
+        offset += payload.len() as u32;
+        payloads.push(payload);
     }
 
     for payload in payloads {
@@ -347,5 +354,16 @@ mod tests {
         let ico = encode_ico(&[16, 32, 256]);
         assert_eq!(&ico[0..4], &[0, 0, 1, 0]);
         assert_eq!(u16::from_le_bytes([ico[4], ico[5]]), 3);
+        // Verify the 256x256 frame (index 2) is PNG-compressed.
+        let entry2 = 6 + 2 * 16;
+        let len2 = u32::from_le_bytes(ico[entry2 + 8..entry2 + 12].try_into().unwrap()) as usize;
+        let off2 = u32::from_le_bytes(ico[entry2 + 12..entry2 + 16].try_into().unwrap()) as usize;
+        assert!(len2 >= 8);
+        assert_eq!(&ico[off2..off2 + 8], b"\x89PNG\r\n\x1a\n");
+        assert!(
+            ico.len() < 16 * 1024,
+            "expected compact ICO (< 16 KB), got {} bytes",
+            ico.len()
+        );
     }
 }

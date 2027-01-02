@@ -42,9 +42,14 @@ try {
     Write-Host ("Built {0} ({1:N0} bytes)" -f $tapDll, $tapSize)
     Write-Host ("Built {0} ({1:N0} bytes)" -f $bicktopExe, $exeSize)
     Write-Host ("Built {0} ({1:N0} bytes)" -f $setupDst, $setupSize)
-    if ($setupSize -le $exeSize) {
-        throw "Installer payload check failed: bicktop-setup.exe ($setupSize) is not larger than bicktop.exe ($exeSize)"
+    if ($setupSize -lt 262144) {
+        throw "Installer payload check failed: bicktop-setup.exe ($setupSize) is unexpectedly small"
     }
+    $verifyProc = Start-Process -FilePath $setupDst -ArgumentList '--verify-payload' -Wait -PassThru -WindowStyle Hidden
+    if ($verifyProc.ExitCode -ne 0) {
+        throw "Installer payload decompression check failed with exit code $($verifyProc.ExitCode)"
+    }
+    Write-Host "Verified embedded LZMS payloads in $setupDst"
 } finally {
     Pop-Location
 }

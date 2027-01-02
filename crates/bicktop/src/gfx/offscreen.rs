@@ -5,15 +5,18 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::ptr;
 
-use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HGLOBAL};
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA,
-    IWICBitmapEncoder, IWICBitmapFrameEncode, IWICFormatConverter, IWICImagingFactory, IWICPalette,
-    WICBitmapDitherTypeNone, WICBitmapEncoderNoCache, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnLoad,
+    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
+    GUID_WICPixelFormat32bppPBGRA, IWICBitmapEncoder, IWICBitmapFrameEncode, IWICFormatConverter,
+    IWICImagingFactory, IWICPalette, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
+    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnLoad,
 };
-use windows::Win32::System::Com::StructuredStorage::IPropertyBag2;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Com::StructuredStorage::{
+    CreateStreamOnHGlobal, GetHGlobalFromStream, IPropertyBag2,
+};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, STREAM_SEEK_CUR};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::core::PCWSTR;
 
 use crate::gfx::ComGuard;
@@ -129,6 +132,89 @@ pub fn write_png(frame: &Frame, path: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Encodes straight 32-bit BGRA pixels as in-memory PNG bytes via WIC.
+pub fn encode_png_bytes(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
+    let stride = u32::try_from(width as usize * BGRA_BYTES_PER_PIXEL)
+        .map_err(|_| format!("PNG 行跨度溢出：{width}"))?;
+    let expected = (stride as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| format!("PNG 缓冲区大小溢出：{width}x{height}"))?;
+    if bgra.len() < expected {
+        return Err(format!(
+            "PNG 输入像素不足：期望 {expected}，实际 {}",
+            bgra.len()
+        ));
+    }
+
+    let _com = ComGuard::new();
+    let factory = imaging_factory()?;
+    // SAFETY: `bgra` has at least `stride * height` bytes in 32-bit BGRA layout.
+    let bitmap = unsafe {
+        factory.CreateBitmapFromMemory(
+            width,
+            height,
+            &GUID_WICPixelFormat32bppBGRA,
+            stride,
+            &bgra[..expected],
+        )
+    }
+    .map_err(|error| format!("创建 PNG 源位图失败：{error}"))?;
+
+    // SAFETY: Passing default HGLOBAL allocates a movable memory block owned by the stream.
+    let stream = unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }
+        .map_err(|error| format!("创建内存 PNG 流失败：{error}"))?;
+    // SAFETY: Static PNG container GUID and live factory.
+    let encoder: IWICBitmapEncoder =
+        unsafe { factory.CreateEncoder(&GUID_ContainerFormatPng, ptr::null()) }
+            .map_err(|error| format!("创建 PNG 编码器失败：{error}"))?;
+    // SAFETY: `stream` stays alive until `encoder` is dropped.
+    unsafe { encoder.Initialize(&stream, WICBitmapEncoderNoCache) }
+        .map_err(|error| format!("初始化 PNG 编码器失败：{error}"))?;
+
+    let mut frame_encoder: Option<IWICBitmapFrameEncode> = None;
+    let mut property_bag: Option<IPropertyBag2> = None;
+    unsafe { encoder.CreateNewFrame(&mut frame_encoder, &mut property_bag) }
+        .map_err(|error| format!("创建 PNG 帧失败：{error}"))?;
+    let frame_encoder = frame_encoder.ok_or_else(|| "WIC 未返回 PNG 帧编码器".to_owned())?;
+    unsafe { frame_encoder.Initialize(None::<&IPropertyBag2>) }
+        .map_err(|error| format!("初始化 PNG 帧失败：{error}"))?;
+    unsafe {
+        frame_encoder
+            .SetSize(width, height)
+            .map_err(|error| format!("设置 PNG 尺寸失败：{error}"))?;
+        frame_encoder
+            .SetResolution(96.0, 96.0)
+            .map_err(|error| format!("设置 PNG DPI 失败：{error}"))?;
+    }
+    let mut pixel_format = GUID_WICPixelFormat32bppBGRA;
+    unsafe { frame_encoder.SetPixelFormat(&mut pixel_format) }
+        .map_err(|error| format!("设置 PNG 像素格式失败：{error}"))?;
+    unsafe { frame_encoder.WriteSource(&bitmap, ptr::null()) }
+        .map_err(|error| format!("写入 PNG 像素失败：{error}"))?;
+    unsafe { frame_encoder.Commit() }.map_err(|error| format!("提交 PNG 帧失败：{error}"))?;
+    unsafe { encoder.Commit() }.map_err(|error| format!("提交 PNG 文件失败：{error}"))?;
+
+    let mut written_pos = 0_u64;
+    unsafe { stream.Seek(0, STREAM_SEEK_CUR, Some(&mut written_pos)) }
+        .map_err(|error| format!("读取 PNG 流长度失败：{error}"))?;
+    let hglobal = unsafe { GetHGlobalFromStream(&stream) }
+        .map_err(|error| format!("获取 PNG 内存句柄失败：{error}"))?;
+    let alloc_size = unsafe { GlobalSize(hglobal) };
+    let copy_len = usize::try_from(written_pos)
+        .map_err(|_| "PNG 流长度超出平台范围".to_owned())?
+        .min(alloc_size);
+    if copy_len == 0 {
+        return Err("PNG 编码输出为空".to_owned());
+    }
+    let ptr = unsafe { GlobalLock(hglobal) } as *const u8;
+    if ptr.is_null() {
+        return Err("锁定 PNG 内存句柄失败".to_owned());
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, copy_len) }.to_vec();
+    let _ = unsafe { GlobalUnlock(hglobal) };
+    Ok(bytes)
 }
 
 /// Decodes a PNG through WIC and returns its size plus 32-bit PBGRA pixels.

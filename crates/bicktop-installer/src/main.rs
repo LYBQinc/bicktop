@@ -94,6 +94,13 @@ fn main() {
         }
         return;
     }
+    if args.iter().any(|arg| arg == "--verify-payload") {
+        if let Err(error) = install::verify_embedded_payloads() {
+            eprintln!("payload verification failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.iter().any(|arg| arg == "--uninstall") {
         run_uninstall_flow();
         return;

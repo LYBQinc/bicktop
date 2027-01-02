@@ -1,7 +1,88 @@
 use std::env;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::ptr;
+
+const COMPRESS_ALGORITHM_LZMS: u32 = 5;
+const LZMS_PAYLOAD_MAGIC: &[u8; 4] = b"BLZM";
+const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+
+#[link(name = "cabinet")]
+unsafe extern "system" {
+    fn CreateCompressor(
+        algorithm: u32,
+        allocation_routines: *const core::ffi::c_void,
+        compressor_handle: *mut isize,
+    ) -> i32;
+    fn Compress(
+        compressor_handle: isize,
+        uncompressed_data: *const u8,
+        uncompressed_data_size: usize,
+        compressed_buffer: *mut u8,
+        compressed_buffer_size: usize,
+        compressed_data_size: *mut usize,
+    ) -> i32;
+    fn CloseCompressor(compressor_handle: isize) -> i32;
+}
+
+struct CompressorGuard(isize);
+
+impl Drop for CompressorGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                let _ = CloseCompressor(self.0);
+            }
+        }
+    }
+}
+
+fn compress_lzms_payload(raw: &[u8]) -> Vec<u8> {
+    let mut handle = 0_isize;
+    let created = unsafe { CreateCompressor(COMPRESS_ALGORITHM_LZMS, ptr::null(), &mut handle) };
+    if created == 0 || handle == 0 {
+        panic!("CreateCompressor(LZMS) failed: {}", io::Error::last_os_error());
+    }
+    let guard = CompressorGuard(handle);
+
+    let mut needed = 0_usize;
+    let probe = unsafe {
+        Compress(
+            guard.0,
+            raw.as_ptr(),
+            raw.len(),
+            ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    let last_err = io::Error::last_os_error();
+    if probe == 0 && last_err.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER) {
+        panic!("Compress size query failed: {last_err}");
+    }
+    assert!(needed > 0, "Compress size query returned 0 bytes");
+
+    let mut out = vec![0_u8; LZMS_PAYLOAD_MAGIC.len() + needed];
+    out[..LZMS_PAYLOAD_MAGIC.len()].copy_from_slice(LZMS_PAYLOAD_MAGIC);
+    let mut actual = 0_usize;
+    let ok = unsafe {
+        Compress(
+            guard.0,
+            raw.as_ptr(),
+            raw.len(),
+            out[LZMS_PAYLOAD_MAGIC.len()..].as_mut_ptr(),
+            needed,
+            &mut actual,
+        )
+    };
+    if ok == 0 {
+        panic!("Compress(LZMS) failed: {}", io::Error::last_os_error());
+    }
+    out.truncate(LZMS_PAYLOAD_MAGIC.len() + actual);
+    out
+}
 
 fn find_rc_exe() -> Option<PathBuf> {
     if let Ok(output) = Command::new("where.exe").arg("rc.exe").output()
@@ -36,7 +117,9 @@ fn main() {
         && src.is_file()
     {
         println!("cargo:rerun-if-changed={}", src.display());
-        fs::copy(&src, &embedded_dst).expect("copy BICKTOP_EMBED_EXE into OUT_DIR");
+        let raw = fs::read(&src).expect("read BICKTOP_EMBED_EXE");
+        let packed = compress_lzms_payload(&raw);
+        fs::write(&embedded_dst, &packed).expect("write compressed embedded_bicktop.bin");
     } else {
         fs::write(&embedded_dst, []).expect("write empty embedded_bicktop.bin placeholder");
     }
@@ -49,7 +132,10 @@ fn main() {
         && src.is_file()
     {
         println!("cargo:rerun-if-changed={}", src.display());
-        fs::copy(&src, &embedded_tap_dst).expect("copy BICKTOP_EMBED_TAP_DLL into OUT_DIR");
+        let raw = fs::read(&src).expect("read BICKTOP_EMBED_TAP_DLL");
+        let packed = compress_lzms_payload(&raw);
+        fs::write(&embedded_tap_dst, &packed)
+            .expect("write compressed embedded_bicktop_tap.bin");
     } else {
         fs::write(&embedded_tap_dst, []).expect("write empty embedded_bicktop_tap.bin placeholder");
     }

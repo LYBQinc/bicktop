@@ -646,9 +646,138 @@ fn resolve_installed_config_dir(install_dir: &Path) -> PathBuf {
     default_appdata_config_dir()
 }
 
+const COMPRESS_ALGORITHM_LZMS: u32 = 5;
+const LZMS_PAYLOAD_MAGIC: &[u8; 4] = b"BLZM";
+const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+
+#[link(name = "cabinet")]
+unsafe extern "system" {
+    fn CreateDecompressor(
+        algorithm: u32,
+        allocation_routines: *const core::ffi::c_void,
+        decompressor_handle: *mut isize,
+    ) -> i32;
+    fn Decompress(
+        decompressor_handle: isize,
+        compressed_data: *const u8,
+        compressed_data_size: usize,
+        uncompressed_buffer: *mut u8,
+        uncompressed_buffer_size: usize,
+        uncompressed_data_size: *mut usize,
+    ) -> i32;
+    fn CloseDecompressor(decompressor_handle: isize) -> i32;
+    #[cfg(test)]
+    fn CreateCompressor(
+        algorithm: u32,
+        allocation_routines: *const core::ffi::c_void,
+        compressor_handle: *mut isize,
+    ) -> i32;
+    #[cfg(test)]
+    fn Compress(
+        compressor_handle: isize,
+        uncompressed_data: *const u8,
+        uncompressed_data_size: usize,
+        compressed_buffer: *mut u8,
+        compressed_buffer_size: usize,
+        compressed_data_size: *mut usize,
+    ) -> i32;
+    #[cfg(test)]
+    fn CloseCompressor(compressor_handle: isize) -> i32;
+}
+
+struct DecompressorGuard(isize);
+
+impl Drop for DecompressorGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                let _ = CloseDecompressor(self.0);
+            }
+        }
+    }
+}
+
+fn decode_embedded_payload(raw: &[u8], label: &str) -> Result<Vec<u8>, String> {
+    let Some(compressed) = raw.strip_prefix(LZMS_PAYLOAD_MAGIC) else {
+        return Ok(raw.to_vec());
+    };
+    if compressed.is_empty() {
+        return Err(format!("内嵌 {label} 压缩数据为空"));
+    }
+
+    let mut handle = 0_isize;
+    let created =
+        unsafe { CreateDecompressor(COMPRESS_ALGORITHM_LZMS, std::ptr::null(), &mut handle) };
+    if created == 0 || handle == 0 {
+        return Err(format!(
+            "初始化 {label} 解压器失败：{}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let guard = DecompressorGuard(handle);
+
+    let mut needed = 0_usize;
+    let probe = unsafe {
+        Decompress(
+            guard.0,
+            compressed.as_ptr(),
+            compressed.len(),
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    let last_err = std::io::Error::last_os_error();
+    if probe == 0 && last_err.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER) {
+        return Err(format!("查询 {label} 解压大小失败：{last_err}"));
+    }
+    if needed == 0 {
+        return Err(format!("{label} 解压目标大小无效"));
+    }
+
+    let mut out = vec![0_u8; needed];
+    let mut actual = 0_usize;
+    let ok = unsafe {
+        Decompress(
+            guard.0,
+            compressed.as_ptr(),
+            compressed.len(),
+            out.as_mut_ptr(),
+            out.len(),
+            &mut actual,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "解压 {label} 失败：{}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    out.truncate(actual);
+    Ok(out)
+}
+
+pub fn verify_embedded_payloads() -> Result<(usize, usize), String> {
+    if EMBEDDED_BICKTOP_EXE.is_empty() {
+        return Err("安装包内未嵌入 bicktop.exe".to_owned());
+    }
+    if EMBEDDED_TAP_DLL.is_empty() {
+        return Err("安装包内未嵌入 bicktop_tap.dll".to_owned());
+    }
+    let exe = decode_embedded_payload(EMBEDDED_BICKTOP_EXE, "bicktop.exe")?;
+    let tap = decode_embedded_payload(EMBEDDED_TAP_DLL, "bicktop_tap.dll")?;
+    if !exe.starts_with(b"MZ") {
+        return Err("解压后的 bicktop.exe 不是有效的 PE 文件".to_owned());
+    }
+    if !tap.starts_with(b"MZ") {
+        return Err("解压后的 bicktop_tap.dll 不是有效的 PE 文件".to_owned());
+    }
+    Ok((exe.len(), tap.len()))
+}
+
 fn load_bicktop_binary_bytes() -> Result<Vec<u8>, String> {
     if !EMBEDDED_BICKTOP_EXE.is_empty() {
-        return Ok(EMBEDDED_BICKTOP_EXE.to_vec());
+        return decode_embedded_payload(EMBEDDED_BICKTOP_EXE, "bicktop.exe");
     }
     let sibling = env::current_exe()
         .ok()
@@ -663,7 +792,7 @@ fn load_bicktop_binary_bytes() -> Result<Vec<u8>, String> {
 
 fn load_tap_dll_bytes() -> Result<Vec<u8>, String> {
     if !EMBEDDED_TAP_DLL.is_empty() {
-        return Ok(EMBEDDED_TAP_DLL.to_vec());
+        return decode_embedded_payload(EMBEDDED_TAP_DLL, "bicktop_tap.dll");
     }
     let sibling = env::current_exe()
         .ok()
@@ -1404,5 +1533,61 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"new-dll");
         drop(held);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lzms_compress_and_decompress_round_trip() {
+        let mut raw = Vec::with_capacity(256 * 1024);
+        raw.extend_from_slice(b"MZ");
+        for i in 0..(256 * 1024 - 2) {
+            raw.push(((i * 31) ^ (i >> 4)) as u8);
+        }
+
+        let mut handle = 0_isize;
+        assert_ne!(
+            unsafe { CreateCompressor(COMPRESS_ALGORITHM_LZMS, std::ptr::null(), &mut handle) },
+            0
+        );
+        let mut needed = 0_usize;
+        let _ = unsafe {
+            Compress(
+                handle,
+                raw.as_ptr(),
+                raw.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        };
+        assert!(needed > 0);
+        let mut packed = Vec::with_capacity(LZMS_PAYLOAD_MAGIC.len() + needed);
+        packed.extend_from_slice(LZMS_PAYLOAD_MAGIC);
+        packed.resize(LZMS_PAYLOAD_MAGIC.len() + needed, 0);
+        let mut actual = 0_usize;
+        assert_ne!(
+            unsafe {
+                Compress(
+                    handle,
+                    raw.as_ptr(),
+                    raw.len(),
+                    packed[LZMS_PAYLOAD_MAGIC.len()..].as_mut_ptr(),
+                    needed,
+                    &mut actual,
+                )
+            },
+            0
+        );
+        packed.truncate(LZMS_PAYLOAD_MAGIC.len() + actual);
+        unsafe {
+            let _ = CloseCompressor(handle);
+        }
+
+        let decoded = decode_embedded_payload(&packed, "test.bin").expect("round-trip decode");
+        assert_eq!(decoded, raw);
+
+        // Corrupt payload must return an error.
+        let mut corrupt = LZMS_PAYLOAD_MAGIC.to_vec();
+        corrupt.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04]);
+        assert!(decode_embedded_payload(&corrupt, "corrupt.bin").is_err());
     }
 }

@@ -22,7 +22,11 @@ debug = 1
 incremental = true
 
 [profile.release]
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
-strip = "debuginfo"
+strip = "symbols"
 panic = "abort"
+
+[profile.release.package.bicktop-installer]
+opt-level = "z"
